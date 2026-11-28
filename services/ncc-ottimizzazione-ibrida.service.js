@@ -145,10 +145,16 @@ export async function ottimizzaIbridoNcc({
   diagnostica.prenotazioniAggregate =
     aggregati.size;
 
-  diagnostica.recuperabili =
-    aggregati.size - originali.size;
+  const alternativeVolo = aggregazione.alternativeVolo ?? [];
+  const prenotazioniCandidate = new Set(aggregati);
+  for (const proposta of alternativeVolo) {
+    for (const id of proposta.prenotazioni) prenotazioniCandidate.add(String(id));
+  }
 
-  if (!diagnostica.recuperabili) {
+  diagnostica.recuperabili =
+    prenotazioniCandidate.size - originali.size;
+
+  if (!diagnostica.recuperabili && !alternativeVolo.length) {
 
     return termina(
       pianoOriginale,
@@ -187,7 +193,7 @@ export async function ottimizzaIbridoNcc({
   diagnostica.candidatiDisaggregazione =
     candidati.length;
 
-  if (!candidati.length) {
+  if (!candidati.length && !alternativeVolo.length) {
 
     return termina(
       pianoOriginale,
@@ -362,6 +368,8 @@ export async function ottimizzaIbridoNcc({
 
       proposte:
         aggregazione.proposte,
+
+      alternativeVolo,
 
       veicoli,
 
@@ -567,7 +575,7 @@ export async function ottimizzaIbridoNcc({
   // Non perdere prenotazioni gia
   // assegnate dal motore originale.
 
-  if (diagnostica.perse.length) {
+  if (diagnostica.perse.length && !alternativeVolo.length) {
 
     return termina(
       pianoOriginale,
@@ -589,7 +597,7 @@ export async function ottimizzaIbridoNcc({
   for (const id of nuove) {
 
     assert.ok(
-      aggregati.has(id),
+      prenotazioniCandidate.has(id),
       'NCC_IBRIDO_PRENOTAZIONE_ESTRANEA'
     );
   }

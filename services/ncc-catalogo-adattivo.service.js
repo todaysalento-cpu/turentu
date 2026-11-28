@@ -32,6 +32,7 @@ const firma = ids =>
 export async function creaCatalogoAdattivoNcc({
   prenotazioni,
   proposte,
+  alternativeVolo = [],
   veicoli,
   diagnostica,
   routing,
@@ -348,6 +349,13 @@ export async function creaCatalogoAdattivoNcc({
       'ORIGINALE'
     )) {
       report.originaliConservati++;
+    }
+  }
+
+  for (const alternativa of alternativeVolo) {
+    if (servizi.length >= config.maxServizi) break;
+    if (aggiungiServizio(alternativa, firma(alternativa.prenotazioni), 'FINESTRA_VOLO')) {
+      report.alternativeAggiunte++;
     }
   }
 

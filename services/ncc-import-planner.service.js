@@ -204,7 +204,10 @@ function dettaglioGruppo(rows, veicoli) {
   };
 }
 
-async function candidati(client, operatore, ids = null, lock = false, giornoSimulazione = null, includiGeografia = false) {
+async function candidati(client, operatore, ids = null, lock = false, giornoSimulazione = null, includiGeografia = false, finestreDaVolo = false) {
+  const dataServizio = finestreDaVolo
+    ? "CASE WHEN p.volo_direzione IN ('arrivo', 'partenza') THEN COALESCE(p.volo_aggiornato_il, p.volo_programmato_il) ELSE p.prelievo_il END"
+    : "p.prelievo_il";
 
   const campiGeo = includiGeografia
     ? [
@@ -234,11 +237,11 @@ async function candidati(client, operatore, ids = null, lock = false, giornoSimu
         p.volo_direzione, p.volo_aeroporto, p.volo_programmato_il, p.volo_aggiornato_il, p.bagagli
         ${campiGeo ? ", " + campiGeo : ""}
      FROM public.ncc_prenotazioni_esterne p
-     WHERE p.operatore_id = $1 AND p.annullata_il IS NULL AND (($3::date IS NULL AND p.prelievo_il > now()) OR ($3::date IS NOT NULL AND (p.prelievo_il AT TIME ZONE 'Europe/Rome')::date = $3::date))
+     WHERE p.operatore_id = $1 AND p.annullata_il IS NULL AND (($3::date IS NULL AND p.prelievo_il > now()) OR ($3::date IS NOT NULL AND (${dataServizio} AT TIME ZONE 'Europe/Rome')::date = $3::date))
        AND ($2::bigint[] IS NULL OR p.id = ANY($2))
        AND NOT EXISTS (SELECT 1 FROM public.ncc_gruppi_approvati g
          WHERE g.operatore_id = $1 AND p.id = ANY(g.prenotazioni))
-     ORDER BY p.prelievo_il, p.id LIMIT 200
+     ORDER BY ${dataServizio}, p.id LIMIT 200
      ${lock ? 'FOR UPDATE OF p' : ''}`,
     [operatore, ids, giornoSimulazione]
   )).rows;
@@ -520,12 +523,17 @@ export async function simulazioneNccV26(
         return risultato;
       }
 
-      const parametri = await protetto(
-        () => parametriPianificatore(pool, operatore)
-      );
+      const finestreDaVolo =
+        dipendenze.schedulazioneTemporale === true &&
+        dipendenze.aggregazioneAdattiva === true &&
+        dipendenze.cpsatAdattivo === true;
+      const parametri = {
+        ...await protetto(() => parametriPianificatore(pool, operatore)),
+        ...(finestreDaVolo && { finestreDaVolo })
+      };
 
       const rows = await protetto(
-        () => candidati(pool, operatore, null, false, giorno, true)
+        () => candidati(pool, operatore, null, false, giorno, true, finestreDaVolo)
       );
 
       const flotta = await protetto(

@@ -17,6 +17,9 @@ export const NCC_V2_PARAMS = Object.freeze({
   serviziSingoli: true,
   stessoVolo: false,
   anticipoAeroportoMinuti: 90,
+  anticipoExtraAeroportoMinuti: 30,
+  preparazioneArrivoAeroportoMinuti: 40,
+  attesaPasseggeroAeroportoMinuti: 30,
   durataFermataMinuti: 2
 });
 
@@ -25,6 +28,11 @@ const MIN = 60000;
 
 const key = value =>
   String(value).trim().replace(/\s+/g, ' ').toLowerCase();
+
+const servizioVolo = row =>
+  row.volo_direzione === 'partenza' || row.volo_direzione === 'arrivo';
+const orarioVolo = row =>
+  Date.parse(row.volo_aggiornato_il ?? row.volo_programmato_il);
 
 function validRoute(route) {
   return route &&
@@ -58,6 +66,7 @@ export async function verificaItinerarioNcc(
 
   const prenotazioni = rows.map(row => {
     const pickup = Date.parse(row.prelievo_il);
+    const daVolo = p.finestreDaVolo === true && servizioVolo(row);
 
     const flight = Date.parse(
       row.volo_programmato_il
@@ -72,6 +81,32 @@ export async function verificaItinerarioNcc(
       pickup + p.tolleranzaMinuti * MIN;
 
     let deadline = Infinity;
+    let arrivoMinimo = -Infinity;
+
+    if (daVolo) {
+      const orario = orarioVolo(row);
+      if (!Number.isFinite(orario)) return null;
+
+      if (row.volo_direzione === 'arrivo') {
+        const pronto = orario + p.preparazioneArrivoAeroportoMinuti * MIN;
+        earliest = Math.max(riferimento, pronto);
+        return {
+          id: String(row.id), origine: row.origine, destinazione: row.destinazione,
+          passeggeri: Number(row.passeggeri), earliest,
+          latest: pronto + p.attesaPasseggeroAeroportoMinuti * MIN,
+          deadline, arrivoMinimo
+        };
+      }
+
+      deadline = orario - p.anticipoAeroportoMinuti * MIN;
+      arrivoMinimo = deadline - p.anticipoExtraAeroportoMinuti * MIN;
+      earliest = riferimento;
+      return {
+        id: String(row.id), origine: row.origine, destinazione: row.destinazione,
+        passeggeri: Number(row.passeggeri), earliest, latest: deadline,
+        deadline, arrivoMinimo
+      };
+    }
 
     if (row.volo_direzione === 'partenza') {
       if (!Number.isFinite(flight)) return null;
@@ -93,7 +128,7 @@ export async function verificaItinerarioNcc(
       passeggeri: Number(row.passeggeri),
       earliest,
       latest,
-      deadline
+      deadline, arrivoMinimo
     };
   });
 
@@ -235,6 +270,29 @@ export async function verificaItinerarioNcc(
       if (onboard.size ||
           completed.size !== rows.length) {
         return;
+      }
+
+      const richieste = new Map(prenotazioni.map(row => [row.id, row]));
+      let traslazione = 0;
+      let margine = Infinity;
+      for (const fermata of itinerary) {
+        const orario = Date.parse(fermata.orario);
+        for (const id of fermata.prenotazioni) {
+          const row = richieste.get(String(id));
+          if (fermata.tipo === 'discesa') {
+            traslazione = Math.max(traslazione, row.arrivoMinimo - orario);
+          }
+          margine = Math.min(margine,
+            (fermata.tipo === 'salita' ? row.latest : row.deadline) - orario);
+        }
+      }
+      if (traslazione > margine) return;
+      if (traslazione > 0) {
+        time += traslazione;
+        itinerary = itinerary.map(fermata => ({
+          ...fermata,
+          orario: new Date(Date.parse(fermata.orario) + traslazione).toISOString()
+        }));
       }
 
       if (best && (
@@ -526,8 +584,8 @@ export async function aggregaPrenotazioniNcc(
 
   const disponibili = [...rows].sort(
     (a, b) =>
-      Date.parse(a.prelievo_il) -
-      Date.parse(b.prelievo_il)
+      (p.finestreDaVolo && servizioVolo(a) ? orarioVolo(a) : Date.parse(a.prelievo_il)) -
+      (p.finestreDaVolo && servizioVolo(b) ? orarioVolo(b) : Date.parse(b.prelievo_il))
   );
 
   const assegnate = new Set();
@@ -576,6 +634,19 @@ export async function aggregaPrenotazioniNcc(
   async function compatibile(a, b) {
 
     verificaAttiva();
+
+    if (p.finestreDaVolo && (servizioVolo(a) || servizioVolo(b))) {
+      if (a.volo_direzione !== b.volo_direzione ||
+          a.volo_aeroporto !== b.volo_aeroporto) return false;
+
+      const arrivo = a.volo_direzione === 'arrivo';
+      const campoAeroporto = arrivo ? 'origine' : 'destinazione';
+      const ampiezza = arrivo
+        ? p.attesaPasseggeroAeroportoMinuti
+        : p.anticipoExtraAeroportoMinuti;
+      return key(a[campoAeroporto]) === key(b[campoAeroporto]) &&
+        Math.abs(orarioVolo(a) - orarioVolo(b)) <= ampiezza * MIN;
+    }
 
     const delta = Math.abs(
       Date.parse(a.prelievo_il) -
@@ -922,12 +993,78 @@ export async function aggregaPrenotazioniNcc(
 
   verificaAttiva();
 
+  const alternativeVolo = [];
+  if (p.finestreDaVolo && opzioni.finestreTemporali) {
+    const eleggibili = disponibili.filter(row =>
+      servizioVolo(row) && validRoute(singoli.get(String(row.id)))
+    );
+    const archi = eleggibili.map(() => new Set());
+    let verifiche = 0;
+    const limiteVerifiche = 500;
+    const limiteAlternative = Math.max(0, 150 - proposte.length);
+
+    async function verificaCandidato(group) {
+      const posti = capienzaCompatibile(group);
+      if (!posti || group.reduce((totale, row) => totale + Number(row.passeggeri), 0) > posti) {
+        return false;
+      }
+      verifiche++;
+      const itinerario = await verificaItinerarioNcc(
+        group, routing, posti, p, riferimento, opzioni
+      );
+      if (!itinerario) return false;
+      alternativeVolo.push(creaProposta(group, itinerario));
+      return true;
+    }
+
+    const budgetDisponibile = () =>
+      verifiche < limiteVerifiche && alternativeVolo.length < limiteAlternative;
+
+    if (p.serviziSingoli) {
+      for (const row of eleggibili) {
+        if (!budgetDisponibile()) break;
+        await verificaCandidato([row]);
+      }
+    }
+
+    for (let i = 0; i < eleggibili.length && budgetDisponibile(); i++) {
+      for (let j = i + 1; j < eleggibili.length && budgetDisponibile(); j++) {
+        if (await compatibile(eleggibili[i], eleggibili[j]) &&
+            await verificaCandidato([eleggibili[i], eleggibili[j]])) {
+          archi[i].add(j);
+        }
+      }
+    }
+
+    async function amplia(indici, successivi) {
+      for (const prossimo of successivi) {
+        if (!budgetDisponibile()) break;
+        const gruppo = [...indici, prossimo];
+        if (await verificaCandidato(gruppo.map(i => eleggibili[i]))) {
+          await amplia(gruppo, successivi.filter(i => archi[prossimo].has(i)));
+        }
+      }
+    }
+
+    for (let i = 0; i < archi.length && budgetDisponibile(); i++) {
+      for (const j of archi[i]) {
+        if (!budgetDisponibile()) break;
+        await amplia([i, j], [...archi[i]].filter(k => archi[j].has(k)));
+      }
+    }
+    diagnostica.ricercaItinerariVolo = {
+      verifiche, alternative: alternativeVolo.length,
+      limiteRaggiunto: !budgetDisponibile()
+    };
+  }
+
   const residue = nonAssegnate.filter(
     r => !assegnate.has(r.id)
   );
 
   return {
     proposte,
+    ...(p.finestreDaVolo && { alternativeVolo }),
     nonAssegnate: residue,
 
     riepilogo: {

@@ -32,7 +32,7 @@ const key = value =>
 const servizioVolo = row =>
   row.volo_direzione === 'partenza' || row.volo_direzione === 'arrivo';
 const orarioVolo = row =>
-  Date.parse(row.volo_aggiornato_il ?? row.volo_programmato_il);
+  Date.parse(row.volo_programmato_il);
 
 function validRoute(route) {
   return route &&

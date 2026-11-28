@@ -206,7 +206,7 @@ function dettaglioGruppo(rows, veicoli) {
 
 async function candidati(client, operatore, ids = null, lock = false, giornoSimulazione = null, includiGeografia = false, finestreDaVolo = false) {
   const dataServizio = finestreDaVolo
-    ? "CASE WHEN p.volo_direzione IN ('arrivo', 'partenza') THEN COALESCE(p.volo_aggiornato_il, p.volo_programmato_il) ELSE p.prelievo_il END"
+    ? "CASE WHEN p.volo_direzione IN ('arrivo', 'partenza') THEN p.volo_programmato_il ELSE p.prelievo_il END"
     : "p.prelievo_il";
 
   const campiGeo = includiGeografia

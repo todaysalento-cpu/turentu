@@ -25,8 +25,8 @@ const arrivi = [
 const arrivo = await verificaItinerarioNcc(arrivi.slice(0, 2), routing, 4, parametri, riferimento, opzioni);
 assert.equal(Date.parse(arrivo.inizio), Date.parse(data('08:55')));
 assert.equal(Date.parse(arrivo.flessibilitaTemporale.inizioMassimo), Date.parse(data('09:00')));
-const ritardo = { ...arrivi[1], volo_aggiornato_il: data('08:25') };
-assert.equal(await verificaItinerarioNcc([arrivi[0], ritardo], routing, 4, parametri, riferimento, opzioni), null);
+const modificata = { ...arrivi[1], volo_aggiornato_il: '2026-11-28T08:25:00Z' };
+assert.deepEqual(await verificaItinerarioNcc([arrivi[0], modificata], routing, 4, parametri, riferimento, opzioni), arrivo);
 const partenza = await verificaItinerarioNcc([{
   ...arrivi[0], origine: 'Lecce', destinazione: 'BDS', volo_direzione: 'partenza',
   volo_programmato_il: data('10:00')
@@ -44,4 +44,4 @@ const catalogo = await creaCatalogoAdattivoNcc({
 assert.ok(catalogo.servizi.some(servizio => servizio.prenotazioni.join(',') === '1,2'));
 assert.ok(catalogo.servizi.some(servizio => servizio.prenotazioni.join(',') === '2,3'));
 assert.ok(catalogo.servizi.some(servizio => servizio.prenotazioni.join(',') === '1,2,3'));
-console.log('OK: finestre dei voli, ritardo aggiornato e alternative sovrapposte nel catalogo CP-SAT');
+console.log('OK: finestre dei voli, data di modifica ignorata e alternative sovrapposte nel catalogo CP-SAT');

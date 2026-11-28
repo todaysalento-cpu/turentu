@@ -663,7 +663,7 @@ export async function simulazioneNccV26(
         const riferimentoBds = ruoloAeroporto && key(prenotazione[ruoloAeroporto]) === 'brindisi'
           ? ruoloAeroporto
           : null;
-        const row = riferimentoBds
+        let row = riferimentoBds
           ? { ...prenotazione, [riferimentoBds]: 'Aeroporto di Brindisi (BDS), Brindisi' }
           : prenotazione;
 
@@ -686,6 +686,20 @@ export async function simulazioneNccV26(
           });
 
           continue;
+        }
+
+        // Il routing usa il nome della fermata come chiave. BDS ha punti
+        // distinti per il prelievo agli arrivi e la discesa alle partenze.
+        if (ruoloAeroporto && [
+          'aeroporto di brindisi (bds)',
+          'aeroporto di brindisi (bds), brindisi'
+        ].includes(key(row[ruoloAeroporto]))) {
+          row = {
+            ...row,
+            [ruoloAeroporto]: ruoloAeroporto === 'origine'
+              ? 'Aeroporto di Brindisi (BDS) · Arrivi'
+              : 'Aeroporto di Brindisi (BDS) · Partenze'
+          };
         }
 
         const punti = [

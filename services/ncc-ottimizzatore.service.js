@@ -254,6 +254,7 @@ async function ottimizzaSingoloPiano(
       return rifiuta('VEICOLO_OCCUPATO');
     }
 
+    let prosegueOltreMezzanotte = false;
     let kmServizio = 0;
     const trasferimentiTimeline = []; // NCC_TIMELINE_V2891
     let kmTrasferimenti = 0;
@@ -266,10 +267,12 @@ async function ottimizzaSingoloPiano(
 
       const p = ordinati[i];
 
+      const terminaIl = giornoLocale.format(new Date(fine(p)));
       if (
         giornoLocale.format(new Date(inizio(p))) !== giorno ||
-        giornoLocale.format(new Date(fine(p))) !== giorno
+        (terminaIl !== giorno && !(parametri.finestreDaVolo && p.arrivoAeroportuale))
       ) return rifiuta('CAMBIO_GIORNO');
+      prosegueOltreMezzanotte ||= terminaIl !== giorno;
 
       if (picco(p) > v.posti_totali) {
         return rifiuta('CAPACITA_INSUFFICIENTE');
@@ -317,6 +320,11 @@ async function ottimizzaSingoloPiano(
 
     const partenzaBase = inizio(primo) - andata.durataMs;
     const arrivoBase = fine(ultimo) + ritorno.durataMs;
+    if (prosegueOltreMezzanotte &&
+        occupati.has(giornoLocale.format(new Date(arrivoBase - 1)) + '/' + v.id)) {
+      return rifiuta('VEICOLO_OCCUPATO');
+    }
+
     const durataMs = arrivoBase - partenzaBase;
 
     if (durataMs > maxDurata * MIN) {

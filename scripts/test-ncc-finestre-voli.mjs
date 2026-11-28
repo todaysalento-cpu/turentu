@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { ottimizzaMissioniNcc } from '../services/ncc-ottimizzatore.service.js';
 import { aggregaPrenotazioniNcc, verificaItinerarioNcc } from '../services/ncc-aggregazione.service.js';
 import { creaCatalogoAdattivoNcc } from '../services/ncc-catalogo-adattivo.service.js';
 
@@ -51,3 +52,20 @@ const flottaEstesa = Array.from({ length: 23 }, (_, i) => ({ ...flotta[0], id: i
 const oltreLimite = await aggregaPrenotazioniNcc(arrivi, routing, flottaEstesa, parametri, riferimento, opzioni);
 assert.deepEqual(oltreLimite.alternativeVolo, []);
 assert.ok(oltreLimite.proposte.length > 0);
+
+const arrivoTardivo = { ...arrivi[0], volo_programmato_il: data('22:00') };
+const { proposte: notturne } = await aggregaPrenotazioniNcc(
+  [arrivoTardivo], routing, flotta, parametri, riferimento, opzioni
+);
+const mezzo = { id: 1, posti_totali: 4, tipo: 'van', localita: 'Lecce' };
+const opzioniMissione = { schedulazioneTemporale: true, prefetch: false };
+const pianoNotturno = await ottimizzaMissioniNcc(
+  notturne, [mezzo], routing, parametri, new Set(), opzioniMissione
+);
+assert.equal(pianoNotturno.missioni.length, 1);
+assert.equal(pianoNotturno.missioni[0].giorno, '2026-11-26');
+const pianoOccupato = await ottimizzaMissioniNcc(
+  notturne, [mezzo], routing, parametri, new Set(['2026-11-27/1']), opzioniMissione
+);
+assert.equal(pianoOccupato.missioni.length, 0);
+console.log('OK: arrivo oltre mezzanotte e impegni del giorno successivo');

@@ -556,7 +556,7 @@ export async function simulazioneNccV26(
 
       const impegni = await protetto(
         () => pool.query(
-          "SELECT dettaglio->'missione'->>'giorno' AS giorno, dettaglio->'missione'->>'veicoloId' AS veicolo FROM public.ncc_gruppi_approvati WHERE operatore_id = $1 AND dettaglio->'missione'->>'giorno' = $2::date::text",
+          "SELECT dettaglio->'missione'->>'giorno' AS giorno, dettaglio->'missione'->>'veicoloId' AS veicolo FROM public.ncc_gruppi_approvati WHERE operatore_id = $1 AND dettaglio->'missione'->>'giorno' IN ($2::date::text, ($2::date + 1)::text)",
           [operatore, giorno]
         )
       );

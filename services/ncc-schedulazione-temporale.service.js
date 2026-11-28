@@ -105,9 +105,8 @@ export function traslaServizioNcc(
     giornoLocale.format(
       new Date(nuovoInizio)
     ) !== giorno ||
-    giornoLocale.format(
-      new Date(nuovaFine)
-    ) !== giorno
+    (!proposta.arrivoAeroportuale &&
+      giornoLocale.format(new Date(nuovaFine)) !== giorno)
   ) return null;
 
   const originale = proposta.itinerario;

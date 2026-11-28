@@ -767,6 +767,9 @@ export async function aggregaPrenotazioniNcc(
       )?.volo_numero ?? null,
 
       tipiVeicoloAmmessi,
+      ...(p.finestreDaVolo && group.every(row => row.volo_direzione === 'arrivo')
+        ? { arrivoAeroportuale: true }
+        : {}),
 
       veicoloId: veicolo.id,
       posti: veicolo?.posti_totali ?? null,

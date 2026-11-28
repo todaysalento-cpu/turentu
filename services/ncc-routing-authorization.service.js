@@ -96,7 +96,9 @@ export function creaAutorizzazioneRoutingNcc({
   operatoreId,
   simulazioneId,
   client = redisClient,
-  limits = NCC_BUDGET_LIMITS,
+  limits = String(operatoreId) === '2'
+    ? { ...NCC_BUDGET_LIMITS, elementiOperatore: 10000 }
+    : NCC_BUDGET_LIMITS,
   plannerNamespace = 'ncc:planner:v23',
   budgetNamespace = 'ncc:routing:v24'
 } = {}) {

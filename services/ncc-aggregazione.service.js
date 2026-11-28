@@ -291,7 +291,10 @@ export async function verificaItinerarioNcc(
         time += traslazione;
         itinerary = itinerary.map(fermata => ({
           ...fermata,
-          orario: new Date(Date.parse(fermata.orario) + traslazione).toISOString()
+          orario: new Date(Date.parse(fermata.orario) + traslazione).toISOString(),
+          prelievo: fermata.tipo === 'salita'
+            ? new Date(Date.parse(fermata.orario) + traslazione).toISOString()
+            : null
         }));
       }
 

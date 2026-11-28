@@ -32,6 +32,7 @@ const partenza = await verificaItinerarioNcc([{
   volo_programmato_il: data('10:00')
 }], routing, 4, parametri, riferimento, opzioni);
 assert.equal(Date.parse(partenza.inizio), Date.parse(data('07:28')));
+assert.equal(partenza.fermate[0].prelievo, partenza.fermate[0].orario);
 assert.equal(Date.parse(partenza.fermate.at(-1).orario), Date.parse(data('08:00')));
 const aggregazione = await aggregaPrenotazioniNcc(arrivi, routing, flotta, parametri, riferimento, opzioni);
 for (const ids of ['1,2', '2,3', '1,2,3']) {

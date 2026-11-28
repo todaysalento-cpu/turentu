@@ -46,3 +46,8 @@ assert.ok(catalogo.servizi.some(servizio => servizio.prenotazioni.join(',') === 
 assert.ok(catalogo.servizi.some(servizio => servizio.prenotazioni.join(',') === '2,3'));
 assert.ok(catalogo.servizi.some(servizio => servizio.prenotazioni.join(',') === '1,2,3'));
 console.log('OK: finestre dei voli, data di modifica ignorata e alternative sovrapposte nel catalogo CP-SAT');
+
+const flottaEstesa = Array.from({ length: 23 }, (_, i) => ({ ...flotta[0], id: i + 1 }));
+const oltreLimite = await aggregaPrenotazioniNcc(arrivi, routing, flottaEstesa, parametri, riferimento, opzioni);
+assert.deepEqual(oltreLimite.alternativeVolo, []);
+assert.ok(oltreLimite.proposte.length > 0);

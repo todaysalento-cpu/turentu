@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 
 import {
-  creaCatalogoAdattivoNcc
+  creaCatalogoAdattivoNcc,
+  NCC_CATALOGO_LIMITI
 } from './ncc-catalogo-adattivo.service.js';
 
 import {
@@ -170,7 +171,7 @@ export async function ottimizzaIbridoNcc({
     );
   }
 
-  if (veicoli.length > 20) {
+  if (veicoli.length > NCC_CATALOGO_LIMITI.maxVeicoli) {
 
     return termina(
       pianoOriginale,

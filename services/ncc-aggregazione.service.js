@@ -1,5 +1,7 @@
 // NCC_AGGREGAZIONE_COMPATIBILITA_V2902E2E1
 
+import { NCC_CATALOGO_LIMITI } from './ncc-catalogo-adattivo.service.js';
+
 import {
   restrizioniPrenotazioneNcc,
   restrizioniGruppoNcc,
@@ -997,7 +999,8 @@ export async function aggregaPrenotazioniNcc(
   verificaAttiva();
 
   const alternativeVolo = [];
-  if (p.finestreDaVolo && opzioni.finestreTemporali) {
+  if (p.finestreDaVolo && opzioni.finestreTemporali &&
+      veicoli.length <= NCC_CATALOGO_LIMITI.maxVeicoli) {
     const eleggibili = disponibili.filter(row =>
       servizioVolo(row) && validRoute(singoli.get(String(row.id)))
     );

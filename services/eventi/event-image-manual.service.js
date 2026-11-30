@@ -13,7 +13,7 @@ export async function publishManualEventImage({
   licenza,
   attribuzione,
   diritti_verificati
-}) {
+}, {copertinaAttesa, db=pool, carica=uploadEventImageBase64} = {}) {
   if (
     !Array.isArray(eventIds) ||
     !eventIds.length ||
@@ -61,7 +61,13 @@ export async function publishManualEventImage({
     fail('Immagine troppo grande', 413);
   }
 
-  const client = await pool.connect();
+  const modificaSingola = copertinaAttesa !== undefined;
+  if (modificaSingola && (ids.length !== 1 ||
+      !(copertinaAttesa === null || typeof copertinaAttesa === 'string'))) {
+    fail('Copertina corrente non valida');
+  }
+
+  const client = await db.connect();
 
   try {
     await client.query('BEGIN');
@@ -82,16 +88,15 @@ export async function publishManualEventImage({
       fail('Uno o più eventi non esistono', 404);
     }
 
-    const eligible = events.filter(event =>
-      event.stato === 'approvato' &&
+    const eligible = events.filter(event => modificaSingola
+      ? ['approvato', 'in_attesa'].includes(event.stato) &&
+        (event.immagine_url?.trim() || null) === (copertinaAttesa?.trim() || null)
+      : event.stato === 'approvato' &&
       !event.immagine_url?.trim()
     );
 
     const skipped = events
-      .filter(event =>
-        event.stato !== 'approvato' ||
-        event.immagine_url?.trim()
-      )
+      .filter(event => !eligible.includes(event))
       .map(event => ({
         id: event.id,
         titolo: event.titolo,
@@ -100,6 +105,8 @@ export async function publishManualEventImage({
           : 'COPERTINA_PRESENTE'
       }));
 
+    if (modificaSingola && !eligible.length) fail('Evento o copertina cambiati. Aggiorna e riprova.', 409);
+
     if (!eligible.length) {
       fail('Nessun evento disponibile per la pubblicazione', 409);
     }
@@ -107,7 +114,7 @@ export async function publishManualEventImage({
     // Una sola ottimizzazione e un solo upload
     // per tutti gli eventi selezionati.
 
-    const image = await uploadEventImageBase64(immagine);
+    const image = await carica(immagine);
 
     const { rows: assets } = await client.query(`
       INSERT INTO public.event_image_assets (
@@ -184,10 +191,11 @@ export async function publishManualEventImage({
         UPDATE public.eventi
         SET immagine_url = $2
         WHERE id = $1
-          AND NULLIF(TRIM(immagine_url),'') IS NULL
+          AND NULLIF(TRIM(immagine_url),'') IS NOT DISTINCT FROM $3
       `, [
         event.id,
-        asset.immagine_url
+        asset.immagine_url,
+        modificaSingola ? copertinaAttesa?.trim() || null : null
       ]);
 
       if (updated.rowCount !== 1) {

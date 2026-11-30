@@ -1,7 +1,9 @@
+import { registraGestioneEventi } from './event-catalog.routes.js';
 import express from 'express';
 import {fonteAnteprimaDisponibile,leggiAnteprimaEventi} from '../../services/eventi/sources/event-preview-registry.js';
 
 const router = express.Router();
+registraGestioneEventi(router);
 const cache = new Map();
 
 router.get('/anteprima/:fonte',async (req,res)=>{

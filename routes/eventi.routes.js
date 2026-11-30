@@ -68,7 +68,7 @@ router.get('/search', async (req, res) => {
               )
             ) AS distanza_km
           FROM public.eventi
-          WHERE lat IS NOT NULL AND lng IS NOT NULL
+          WHERE stato = 'approvato' AND lat IS NOT NULL AND lng IS NOT NULL
         ) sub
         WHERE distanza_km <= $${paramIndex}
       `;
@@ -82,7 +82,7 @@ router.get('/search', async (req, res) => {
           luogo_nome, indirizzo, citta, lat, lng, creato_da, created_at, immagine_url,
           0 AS distanza_km
         FROM public.eventi
-        WHERE 1=1
+        WHERE stato = 'approvato'
       `;
     }
 
@@ -321,7 +321,9 @@ router.get('/:id/fermate', async (req, res, next) => {
       SELECT f.id, f.nome, f.indirizzo, f.attiva, f.verificata,
              ST_Y(f.posizione::geometry) AS lat, ST_X(f.posizione::geometry) AS lng
       FROM pixel_fermate f JOIN nodi_territoriali n ON n.id = f.nodo_territoriale_id
-      WHERE n.evento_id = $1 AND n.attivo ORDER BY f.id
+      WHERE n.evento_id = $1 AND n.attivo
+        AND EXISTS (SELECT 1 FROM public.eventi e WHERE e.id=n.evento_id AND e.stato='approvato')
+      ORDER BY f.id
     `, [req.params.id]);
     return res.json({ success: true, data: rows });
   } catch (error) { return next(error); }
@@ -380,7 +382,7 @@ router.get('/:id/copertina.png', async (req, res) => {
       `SELECT e.id, e.titolo, e.descrizione, e.data_inizio
          FROM public.eventi e
          JOIN public.eventi_sorgenti_esterne s ON s.evento_id = e.id
-        WHERE e.id = $1 AND s.sorgente = 'us-lecce'
+        WHERE e.id = $1 AND s.sorgente = 'us-lecce' AND e.stato='approvato'
         LIMIT 1`,
       [id]
     );
@@ -409,7 +411,7 @@ router.get('/:id', async (req, res) => {
     const { rows: [evento] } = await pool.query(
       `SELECT id, titolo, categoria, descrizione, data_inizio, data_fine,
               luogo_nome, indirizzo, citta, lat, lng, immagine_url
-       FROM public.eventi WHERE id = $1::bigint`,
+       FROM public.eventi WHERE id = $1::bigint AND stato='approvato'`,
       [id],
     );
     if (!evento) {

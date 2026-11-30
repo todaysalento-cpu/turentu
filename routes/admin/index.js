@@ -1,3 +1,4 @@
+import eventSourcesRoutes from './event-sources.routes.js';
 import eventImageJobsRoutes from "./event-image-jobs.routes.js";
 import express from 'express';
 import pixelWorkerRoutes from './pixel-worker.routes.js';
@@ -46,6 +47,7 @@ router.use('/pixel-worker', pixelWorkerRoutes);
 router.use('/procaccio', procaccioRoutes);
 
 router.use('/event-images', eventImagesRoutes);
+router.use('/event-sources', eventSourcesRoutes);
 
 router.use("/event-image-jobs", eventImageJobsRoutes);
 

@@ -78,10 +78,11 @@ const sameFlight = (a, b) => Boolean(a.volo_numero && a.volo_numero === b.volo_n
   a.volo_aeroporto === b.volo_aeroporto && a.volo_direzione === b.volo_direzione &&
   Date.parse(a.volo_programmato_il) === Date.parse(b.volo_programmato_il));
 
-const defaultParams = { tolleranzaMinuti: 20, obiettivoRiempimento: 75, prioritaVolo: true, costiVeicoli: {}, attesaMassimaMinuti: null, durataMassimaMissioneMinuti: null };
+const defaultParams = { tolleranzaMinuti: 20, obiettivoRiempimento: 75, prioritaVolo: true, costiVeicoli: {}, attesaMassimaMinuti: null, durataMassimaMissioneMinuti: null, maxFermate: 6, tempoAggiuntivoMinuti: 25 };
 const paramColumns = `tolleranza_minuti AS "tolleranzaMinuti",
   obiettivo_riempimento AS "obiettivoRiempimento", priorita_volo AS "prioritaVolo", costi_veicoli AS "costiVeicoli", attesa_massima_minuti AS "attesaMassimaMinuti",
-  durata_massima_missione_minuti AS "durataMassimaMissioneMinuti"`;
+  durata_massima_missione_minuti AS "durataMassimaMissioneMinuti",
+  max_fermate AS "maxFermate", tempo_aggiuntivo_minuti AS "tempoAggiuntivoMinuti"`;
 
 async function parametriPianificatore(client, operatore) {
   const { rows } = await client.query(
@@ -91,7 +92,15 @@ async function parametriPianificatore(client, operatore) {
 }
 
 export async function salvaParametriPianificatore(pool, operatore, body) {
-  const { tolleranzaMinuti, obiettivoRiempimento, prioritaVolo, costiVeicoli, attesaMassimaMinuti, durataMassimaMissioneMinuti } = body ?? {};
+  const { tolleranzaMinuti, obiettivoRiempimento, prioritaVolo, costiVeicoli, attesaMassimaMinuti, durataMassimaMissioneMinuti, maxFermate, tempoAggiuntivoMinuti } = body ?? {};
+  if (maxFermate !== undefined &&
+      (!Number.isInteger(maxFermate) || maxFermate < 2 || maxFermate > 2147483647)) {
+    throw invalid('Il numero massimo di fermate deve essere un intero di almeno 2.');
+  }
+  if (tempoAggiuntivoMinuti !== undefined &&
+      (!Number.isInteger(tempoAggiuntivoMinuti) || tempoAggiuntivoMinuti < 0 || tempoAggiuntivoMinuti > 1440)) {
+    throw invalid('Il tempo aggiuntivo massimo deve essere tra 0 e 1440 minuti.');
+  }
   if (durataMassimaMissioneMinuti != null &&
       (!Number.isInteger(durataMassimaMissioneMinuti) || durataMassimaMissioneMinuti < 1 || durataMassimaMissioneMinuti > 1440)) {
     throw invalid('La durata massima della missione deve essere tra 1 e 1440 minuti.');
@@ -113,8 +122,8 @@ export async function salvaParametriPianificatore(pool, operatore, body) {
   }
   const { rows } = await pool.query(
     `INSERT INTO public.ncc_parametri_pianificatore
-       (operatore_id, tolleranza_minuti, obiettivo_riempimento, priorita_volo, costi_veicoli, attesa_massima_minuti, durata_massima_missione_minuti)
-     VALUES ($1, $2, $3, $4, COALESCE($5::jsonb, '{}'::jsonb), $6, $8) ON CONFLICT (operatore_id) DO UPDATE SET
+       (operatore_id, tolleranza_minuti, obiettivo_riempimento, priorita_volo, costi_veicoli, attesa_massima_minuti, durata_massima_missione_minuti, max_fermate, tempo_aggiuntivo_minuti)
+     VALUES ($1, $2, $3, $4, COALESCE($5::jsonb, '{}'::jsonb), $6, $8, COALESCE($10::integer, 6), COALESCE($11::integer, 25)) ON CONFLICT (operatore_id) DO UPDATE SET
        tolleranza_minuti = EXCLUDED.tolleranza_minuti,
        obiettivo_riempimento = EXCLUDED.obiettivo_riempimento,
        priorita_volo = EXCLUDED.priorita_volo,
@@ -122,10 +131,13 @@ export async function salvaParametriPianificatore(pool, operatore, body) {
        attesa_massima_minuti = CASE WHEN $7::boolean THEN EXCLUDED.attesa_massima_minuti
          ELSE ncc_parametri_pianificatore.attesa_massima_minuti END,
        durata_massima_missione_minuti = CASE WHEN $9::boolean THEN EXCLUDED.durata_massima_missione_minuti
-         ELSE ncc_parametri_pianificatore.durata_massima_missione_minuti END
+         ELSE ncc_parametri_pianificatore.durata_massima_missione_minuti END,
+       max_fermate = COALESCE($10::integer, ncc_parametri_pianificatore.max_fermate),
+       tempo_aggiuntivo_minuti = COALESCE($11::integer, ncc_parametri_pianificatore.tempo_aggiuntivo_minuti)
      RETURNING ${paramColumns}`,
     [operatore, tolleranzaMinuti, obiettivoRiempimento, prioritaVolo, costiVeicoli === undefined ? null : JSON.stringify(costiVeicoli),
-      attesaMassimaMinuti ?? null, attesaMassimaMinuti !== undefined, durataMassimaMissioneMinuti ?? null, durataMassimaMissioneMinuti !== undefined]
+      attesaMassimaMinuti ?? null, attesaMassimaMinuti !== undefined, durataMassimaMissioneMinuti ?? null, durataMassimaMissioneMinuti !== undefined,
+      maxFermate ?? null, tempoAggiuntivoMinuti ?? null]
   );
   return rows[0];
 }

@@ -1,10 +1,12 @@
+import { searchEventImages } from '../../services/eventi/event-image-search.service.js';
+import { registraImmaginiRegionali } from '../../services/eventi/event-image-weareinpuglia.service.js';
 import { pool } from '../../db/db.js';
 import { publishManualEventImage } from '../../services/eventi/event-image-manual.service.js';
 
 const campi = 'id, titolo, categoria, data_inizio, data_fine, luogo_nome, citta, stato, immagine_url';
 const idValido = id => /^[1-9][0-9]{0,9}$/.test(id) && Number(id) <= 2147483647;
 
-export function registraGestioneEventi(router, { db=pool, salvaCopertina=publishManualEventImage }={}) {
+export function registraGestioneEventi(router, { db=pool, salvaCopertina=publishManualEventImage, cercaRegionali=registraImmaginiRegionali, cercaSpettacoli=searchEventImages }={}) {
     router.get('/catalogo', async (_req,res,next)=>{
         try {
             const {rows}=await db.query(`
@@ -53,4 +55,69 @@ export function registraGestioneEventi(router, { db=pool, salvaCopertina=publish
             return next(error);
         }
     });
+
+    router.delete('/catalogo/:id/copertina',async (req,res,next)=>{
+        const {id}=req.params;
+        const {copertinaAttesa}=req.body??{};
+        if(!idValido(id)||typeof copertinaAttesa!=='string'||!copertinaAttesa.trim()){
+            return res.status(400).json({message:'Evento o copertina corrente non validi.'});
+        }
+        try {
+            const {rows:[evento]}=await db.query(`
+                UPDATE public.eventi SET immagine_url=NULL
+                WHERE id=$1 AND stato IN ('in_attesa','approvato')
+                  AND NULLIF(TRIM(immagine_url),'')=$2
+                RETURNING ${campi}
+            `,[id,copertinaAttesa.trim()]);
+            if(evento) return res.json({success:true,data:evento});
+            const {rows:[corrente]}=await db.query(`SELECT ${campi} FROM public.eventi WHERE id=$1`,[id]);
+            if(!corrente) return res.status(404).json({message:'Evento non trovato.'});
+            if(['in_attesa','approvato'].includes(corrente.stato)&&!corrente.immagine_url?.trim()){
+                return res.json({success:true,data:corrente});
+            }
+            return res.status(409).json({message:'La copertina è cambiata. Aggiorna e riprova.'});
+        } catch(error){return next(error);}
+    });
+
+    router.post('/catalogo/:id/copertina/cerca',async (req,res,next)=>{
+        const {id}=req.params;
+        if(!idValido(id)) return res.status(400).json({message:'ID evento non valido.'});
+        try {
+            const {rows:[evento]}=await db.query(`SELECT ${campi} FROM public.eventi WHERE id=$1`,[id]);
+            if(!evento) return res.status(404).json({message:'Evento non trovato.'});
+            if(evento.immagine_url?.trim()||!['in_attesa','approvato'].includes(evento.stato)){
+                return res.status(409).json({message:'La ricerca è disponibile per eventi senza copertina.'});
+            }
+            const leggiCandidate=async()=> (await db.query(`
+                SELECT c.id,c.titolo_immagine,c.pagina_url,c.immagine_originale_url,
+                       s.nome AS fonte,s.licenza,
+                       (COALESCE(s.download_abilitato,FALSE) AND s.verificato_il IS NOT NULL
+                         AND NULLIF(TRIM(s.licenza),'') IS NOT NULL) AS fonte_autorizzata
+                FROM public.event_image_candidates c
+                LEFT JOIN public.event_image_sources s ON s.id=c.source_id
+                WHERE c.evento_id=$1 AND c.stato IN ('pending','approved')
+                ORDER BY c.confidenza DESC NULLS LAST,c.id DESC LIMIT 20
+            `,[id])).rows;
+            let candidate=await leggiCandidate();
+            let avviso=null;
+            if(!candidate.length){
+                await cercaRegionali(db,{eventId:id});
+                candidate=await leggiCandidate();
+            }
+            if(!candidate.length&&evento.stato==='approvato'){
+                try {
+                    const esito=await cercaSpettacoli({eventIds:[id],dryRun:false,limit:1});
+                    if(esito.stats.errori||esito.stats.bloccati) avviso='La ricerca presso Puglia Culture non è stata completata.';
+                } catch(error){
+                    if(error.message==='Ricerca immagini gia in corso') return res.status(409).json({message:'Ricerca già in corso. Riprova tra poco.'});
+                    if(error.message!=='Fonte non autorizzata alla ricerca') throw error;
+                    avviso='La ricerca presso Puglia Culture è disabilitata per questa fonte.';
+                }
+                candidate=await leggiCandidate();
+            }
+            return res.json({success:true,candidate,avviso,
+                pubblicazione_abilitata:process.env.EVENT_IMAGE_REMOTE_PUBLISH_ENABLED==='true'});
+        } catch(error){return next(error);}
+    });
+
 }

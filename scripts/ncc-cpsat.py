@@ -55,6 +55,11 @@ DAY = int(data.get("durataGiornoMs", 86400000))
 if DAY not in (82800000, 86400000, 90000000):
     raise ValueError("DURATA_GIORNO_INVALIDA")
 
+EXTENSION = data.get("estensioneOrizzonteMs", 0)
+if EXTENSION not in (0, 28800000):
+    raise ValueError("ESTENSIONE_ORIZZONTE_INVALIDA")
+DAY += EXTENSION
+
 model = cp_model.CpModel()
 
 selected = {}

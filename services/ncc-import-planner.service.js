@@ -78,11 +78,18 @@ const sameFlight = (a, b) => Boolean(a.volo_numero && a.volo_numero === b.volo_n
   a.volo_aeroporto === b.volo_aeroporto && a.volo_direzione === b.volo_direzione &&
   Date.parse(a.volo_programmato_il) === Date.parse(b.volo_programmato_il));
 
-const defaultParams = { tolleranzaMinuti: 20, obiettivoRiempimento: 75, prioritaVolo: true, costiVeicoli: {}, attesaMassimaMinuti: null, durataMassimaMissioneMinuti: null, maxFermate: 6, tempoAggiuntivoMinuti: 25 };
+const defaultParams = { tolleranzaMinuti: 20, obiettivoRiempimento: 75, prioritaVolo: true, costiVeicoli: {}, attesaMassimaMinuti: null, durataMassimaMissioneMinuti: null, maxFermate: 6, tempoAggiuntivoMinuti: 25, anticipoAeroportoMinuti: 90, anticipoExtraAeroportoMinuti: 30, preparazioneArrivoAeroportoMinuti: 40, attesaPasseggeroAeroportoMinuti: 30, durataFermataMinuti: 2, raggioKm: 5, deviazioneMassima: 0.25 };
 const paramColumns = `tolleranza_minuti AS "tolleranzaMinuti",
   obiettivo_riempimento AS "obiettivoRiempimento", priorita_volo AS "prioritaVolo", costi_veicoli AS "costiVeicoli", attesa_massima_minuti AS "attesaMassimaMinuti",
   durata_massima_missione_minuti AS "durataMassimaMissioneMinuti",
-  max_fermate AS "maxFermate", tempo_aggiuntivo_minuti AS "tempoAggiuntivoMinuti"`;
+  max_fermate AS "maxFermate", tempo_aggiuntivo_minuti AS "tempoAggiuntivoMinuti",
+  anticipo_aeroporto_minuti AS "anticipoAeroportoMinuti",
+  anticipo_extra_aeroporto_minuti AS "anticipoExtraAeroportoMinuti",
+  preparazione_arrivo_aeroporto_minuti AS "preparazioneArrivoAeroportoMinuti",
+  attesa_passeggero_aeroporto_minuti AS "attesaPasseggeroAeroportoMinuti",
+  durata_fermata_minuti AS "durataFermataMinuti",
+  raggio_km AS "raggioKm",
+  deviazione_massima AS "deviazioneMassima"`;
 
 async function parametriPianificatore(client, operatore) {
   const { rows } = await client.query(
@@ -92,7 +99,28 @@ async function parametriPianificatore(client, operatore) {
 }
 
 export async function salvaParametriPianificatore(pool, operatore, body) {
-  const { tolleranzaMinuti, obiettivoRiempimento, prioritaVolo, costiVeicoli, attesaMassimaMinuti, durataMassimaMissioneMinuti, maxFermate, tempoAggiuntivoMinuti } = body ?? {};
+  const { tolleranzaMinuti, obiettivoRiempimento, prioritaVolo, costiVeicoli, attesaMassimaMinuti, durataMassimaMissioneMinuti, maxFermate, tempoAggiuntivoMinuti, anticipoAeroportoMinuti, anticipoExtraAeroportoMinuti, preparazioneArrivoAeroportoMinuti, attesaPasseggeroAeroportoMinuti, durataFermataMinuti, raggioKm, deviazioneMassima } = body ?? {};
+  if (anticipoAeroportoMinuti !== undefined && (!Number.isInteger(anticipoAeroportoMinuti) || anticipoAeroportoMinuti < 0 || anticipoAeroportoMinuti > 1440)) {
+    throw invalid('anticipoAeroportoMinuti: valore non valido.');
+  }
+  if (anticipoExtraAeroportoMinuti !== undefined && (!Number.isInteger(anticipoExtraAeroportoMinuti) || anticipoExtraAeroportoMinuti < 0 || anticipoExtraAeroportoMinuti > 1440)) {
+    throw invalid('anticipoExtraAeroportoMinuti: valore non valido.');
+  }
+  if (preparazioneArrivoAeroportoMinuti !== undefined && (!Number.isInteger(preparazioneArrivoAeroportoMinuti) || preparazioneArrivoAeroportoMinuti < 0 || preparazioneArrivoAeroportoMinuti > 1440)) {
+    throw invalid('preparazioneArrivoAeroportoMinuti: valore non valido.');
+  }
+  if (attesaPasseggeroAeroportoMinuti !== undefined && (!Number.isInteger(attesaPasseggeroAeroportoMinuti) || attesaPasseggeroAeroportoMinuti < 0 || attesaPasseggeroAeroportoMinuti > 1440)) {
+    throw invalid('attesaPasseggeroAeroportoMinuti: valore non valido.');
+  }
+  if (durataFermataMinuti !== undefined && (!Number.isInteger(durataFermataMinuti) || durataFermataMinuti < 0 || durataFermataMinuti > 1440)) {
+    throw invalid('durataFermataMinuti: valore non valido.');
+  }
+  if (raggioKm !== undefined && (!Number.isFinite(raggioKm) || raggioKm < 0 || raggioKm > 1000)) {
+    throw invalid('raggioKm: valore non valido.');
+  }
+  if (deviazioneMassima !== undefined && (!Number.isFinite(deviazioneMassima) || deviazioneMassima < 0 || deviazioneMassima > 1)) {
+    throw invalid('deviazioneMassima: valore non valido.');
+  }
   if (maxFermate !== undefined &&
       (!Number.isInteger(maxFermate) || maxFermate < 2 || maxFermate > 2147483647)) {
     throw invalid('Il numero massimo di fermate deve essere un intero di almeno 2.');
@@ -122,8 +150,8 @@ export async function salvaParametriPianificatore(pool, operatore, body) {
   }
   const { rows } = await pool.query(
     `INSERT INTO public.ncc_parametri_pianificatore
-       (operatore_id, tolleranza_minuti, obiettivo_riempimento, priorita_volo, costi_veicoli, attesa_massima_minuti, durata_massima_missione_minuti, max_fermate, tempo_aggiuntivo_minuti)
-     VALUES ($1, $2, $3, $4, COALESCE($5::jsonb, '{}'::jsonb), $6, $8, COALESCE($10::integer, 6), COALESCE($11::integer, 25)) ON CONFLICT (operatore_id) DO UPDATE SET
+       (operatore_id, tolleranza_minuti, obiettivo_riempimento, priorita_volo, costi_veicoli, attesa_massima_minuti, durata_massima_missione_minuti, max_fermate, tempo_aggiuntivo_minuti, anticipo_aeroporto_minuti, anticipo_extra_aeroporto_minuti, preparazione_arrivo_aeroporto_minuti, attesa_passeggero_aeroporto_minuti, durata_fermata_minuti, raggio_km, deviazione_massima)
+     VALUES ($1, $2, $3, $4, COALESCE($5::jsonb, '{}'::jsonb), $6, $8, COALESCE($10::integer, 6), COALESCE($11::integer, 25), COALESCE($12::integer, 90), COALESCE($13::integer, 30), COALESCE($14::integer, 40), COALESCE($15::integer, 30), COALESCE($16::integer, 2), COALESCE($17::double precision, 5), COALESCE($18::double precision, 0.25)) ON CONFLICT (operatore_id) DO UPDATE SET
        tolleranza_minuti = EXCLUDED.tolleranza_minuti,
        obiettivo_riempimento = EXCLUDED.obiettivo_riempimento,
        priorita_volo = EXCLUDED.priorita_volo,
@@ -133,11 +161,19 @@ export async function salvaParametriPianificatore(pool, operatore, body) {
        durata_massima_missione_minuti = CASE WHEN $9::boolean THEN EXCLUDED.durata_massima_missione_minuti
          ELSE ncc_parametri_pianificatore.durata_massima_missione_minuti END,
        max_fermate = COALESCE($10::integer, ncc_parametri_pianificatore.max_fermate),
-       tempo_aggiuntivo_minuti = COALESCE($11::integer, ncc_parametri_pianificatore.tempo_aggiuntivo_minuti)
+       tempo_aggiuntivo_minuti = COALESCE($11::integer, ncc_parametri_pianificatore.tempo_aggiuntivo_minuti),
+       anticipo_aeroporto_minuti = COALESCE($12::integer, ncc_parametri_pianificatore.anticipo_aeroporto_minuti),
+       anticipo_extra_aeroporto_minuti = COALESCE($13::integer, ncc_parametri_pianificatore.anticipo_extra_aeroporto_minuti),
+       preparazione_arrivo_aeroporto_minuti = COALESCE($14::integer, ncc_parametri_pianificatore.preparazione_arrivo_aeroporto_minuti),
+       attesa_passeggero_aeroporto_minuti = COALESCE($15::integer, ncc_parametri_pianificatore.attesa_passeggero_aeroporto_minuti),
+       durata_fermata_minuti = COALESCE($16::integer, ncc_parametri_pianificatore.durata_fermata_minuti),
+       raggio_km = COALESCE($17::double precision, ncc_parametri_pianificatore.raggio_km),
+       deviazione_massima = COALESCE($18::double precision, ncc_parametri_pianificatore.deviazione_massima)
      RETURNING ${paramColumns}`,
     [operatore, tolleranzaMinuti, obiettivoRiempimento, prioritaVolo, costiVeicoli === undefined ? null : JSON.stringify(costiVeicoli),
       attesaMassimaMinuti ?? null, attesaMassimaMinuti !== undefined, durataMassimaMissioneMinuti ?? null, durataMassimaMissioneMinuti !== undefined,
-      maxFermate ?? null, tempoAggiuntivoMinuti ?? null]
+      maxFermate ?? null, tempoAggiuntivoMinuti ?? null,
+      anticipoAeroportoMinuti ?? null, anticipoExtraAeroportoMinuti ?? null, preparazioneArrivoAeroportoMinuti ?? null, attesaPasseggeroAeroportoMinuti ?? null, durataFermataMinuti ?? null, raggioKm ?? null, deviazioneMassima ?? null]
   );
   return rows[0];
 }
@@ -975,6 +1011,7 @@ export async function simulazioneNccV26(
             parametri,
             riferimento,
             giorno,
+            occupati,
 
             prenotazioniIndicative:
               [...indicative],

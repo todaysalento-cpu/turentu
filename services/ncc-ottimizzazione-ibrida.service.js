@@ -78,6 +78,7 @@ export async function ottimizzaIbridoNcc({
   parametri,
   riferimento,
   durataGiornoMs = 86400000,
+  occupati = new Set(),
   giorno,
 
   prenotazioniIndicative = [],
@@ -511,8 +512,37 @@ export async function ottimizzaIbridoNcc({
     'NCC_IBRIDO_RICOSTRUZIONE_NON_VERIFICATA'
   );
 
+  const giornoLocaleOccupazione =
+    new Intl.DateTimeFormat("sv-SE", {
+      timeZone: "Europe/Rome",
+      dateStyle: "short"
+    });
+
+  const conflittoOccupazione = candidato.missioni.some(m => {
+    const fine = Date.parse(m.logistica?.arrivoBase);
+
+    if (!Number.isFinite(fine)) return true;
+
+    const giornoFine =
+      giornoLocaleOccupazione.format(new Date(fine - 1));
+
+    return occupati.has(m.giorno + "/" + m.veicoloId) ||
+      (
+        giornoFine !== m.giorno &&
+        occupati.has(giornoFine + "/" + m.veicoloId)
+      );
+  });
+
+  if (conflittoOccupazione) {
+    return termina(
+      pianoOriginale,
+      "VEICOLO_IMPEGNATO"
+    );
+  }
+
   const auditMissioni = validaMissioniNcc({
     missioni: candidato.missioni,
+    occupati,
     prenotazioni: prenotazioniOriginali,
     veicoli: veicoliOriginali,
     verificaAttiva

@@ -12,7 +12,7 @@ import {
 export const NCC_V2_PARAMS = Object.freeze({
   raggioKm: 5,
   deviazioneMassima: 0.25,
-  tempoAggiuntivoMinuti: 15,
+  tempoAggiuntivoMinuti: 25,
   maxFermate: 6,
   multisalita: true,
   multidiscesa: true,

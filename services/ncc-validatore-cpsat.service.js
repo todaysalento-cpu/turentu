@@ -95,6 +95,10 @@ export function validaSoluzioneCpsatNcc({
       .includes(DAY)
   );
 
+  const estensione = d.estensioneOrizzonteMs ?? 0;
+  assert.ok([0, 28800000].includes(estensione));
+  const orizzonte = DAY + estensione;
+
   assert.ok(Number.isSafeInteger(d.riferimento));
 
   const serviziTraslati = [];
@@ -199,7 +203,7 @@ export function validaSoluzioneCpsatNcc({
     );
 
     assert.ok(s.inizioMs >= 0);
-    assert.ok(s.fineMs < DAY);
+    assert.ok(s.fineMs < orizzonte);
 
     assert.ok(c.prenotazioni.length > 0);
 
@@ -320,7 +324,7 @@ export function validaSoluzioneCpsatNcc({
       missione.durataMs =
         missione.fineMs - missione.inizioMs;
 
-      assert.ok(missione.fineMs < DAY);
+      assert.ok(missione.fineMs < orizzonte);
       assert.ok(missione.durataMs <= maxDurata);
 
       missione.costoEuro =

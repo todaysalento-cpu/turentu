@@ -267,6 +267,24 @@ export function validaMissioniNcc({
       errore('INTERVALLO_MISSIONE_INVALIDO', { veicoloId });
     }
 
+    const giornoFine = new Intl.DateTimeFormat(
+      'sv-SE',
+      {
+        timeZone: 'Europe/Rome',
+        dateStyle: 'short'
+      }
+    ).format(new Date(arrivo - 1));
+
+    if (
+      giornoFine !== missione.giorno &&
+      occupati.has(giornoFine + '/' + veicoloId)
+    ) {
+      errore('VEICOLO_OCCUPATO_GIORNO_SUCCESSIVO', {
+        veicoloId,
+        giorno: giornoFine
+      });
+    }
+
     const intervalli = intervalliVeicoli.get(veicoloId) ?? [];
 
     for (const i of intervalli) {

@@ -233,6 +233,7 @@ export async function creaCatalogoAdattivoNcc({
     const inizioMassimoMs =
       f ? f.massimo - riferimento : null;
 
+    const fineLimiteMs = proposta.arrivoAeroportuale === true ? durataGiornoMs + 28800000 : durataGiornoMs;
     const fermate = proposta.itinerario?.fermate;
 
     const origine = fermate?.[0]?.localita;
@@ -246,7 +247,8 @@ export async function creaCatalogoAdattivoNcc({
       inizioMinimoMs >= 0 &&
       inizioMassimoMs >= inizioMinimoMs &&
       f.durataMs > 0 &&
-      inizioMinimoMs + f.durataMs < durataGiornoMs &&
+      inizioMinimoMs < durataGiornoMs &&
+      inizioMinimoMs + f.durataMs < fineLimiteMs &&
       Number.isSafeInteger(picco) &&
       picco > 0 &&
       Number.isSafeInteger(passeggeri) &&
@@ -290,7 +292,8 @@ export async function creaCatalogoAdattivoNcc({
 
       inizioMassimoMs: Math.min(
         inizioMassimoMs,
-        durataGiornoMs - 1 - f.durataMs
+        durataGiornoMs - 1,
+        fineLimiteMs - 1 - f.durataMs
       ),
 
       durataMs: f.durataMs,
@@ -663,7 +666,7 @@ export async function creaCatalogoAdattivoNcc({
 
     riferimento,
     durataGiornoMs,
-
+    estensioneOrizzonteMs: servizi.some(s => s.proposta.arrivoAeroportuale === true) ? 28800000 : 0,
     prenotazioni: structuredClone(prenotazioni),
     veicoli: flotta,
     parametri: structuredClone(parametri),

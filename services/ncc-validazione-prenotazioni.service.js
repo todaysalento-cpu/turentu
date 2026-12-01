@@ -123,6 +123,39 @@ export async function validaPrenotazioniCpsatNcc({
     );
   }
 
+  // Parametri temporali configurabili dall'operatore.
+  for (const nome of [
+    'anticipoAeroportoMinuti',
+    'anticipoExtraAeroportoMinuti',
+    'preparazioneArrivoAeroportoMinuti',
+    'attesaPasseggeroAeroportoMinuti',
+    'durataFermataMinuti'
+  ]) {
+    verifica(
+      Number.isInteger(p[nome]) &&
+      p[nome] >= 0 &&
+      p[nome] <= 1440,
+      'PARAMETRO_INVALIDO',
+      nome
+    );
+  }
+
+  verifica(
+    Number.isFinite(p.raggioKm) &&
+    p.raggioKm >= 0 &&
+    p.raggioKm <= 1000,
+    'PARAMETRO_INVALIDO',
+    'raggioKm'
+  );
+
+  verifica(
+    Number.isFinite(p.deviazioneMassima) &&
+    p.deviazioneMassima >= 0 &&
+    p.deviazioneMassima <= 1,
+    'PARAMETRO_INVALIDO',
+    'deviazioneMassima'
+  );
+
   verifica(
     Number.isSafeInteger(p.maxFermate) &&
     p.maxFermate >= 2,
@@ -181,11 +214,13 @@ export async function validaPrenotazioniCpsatNcc({
   const DAY =
     catalogo.durataGiornoMs ?? 86400000;
 
+  const estensione = catalogo.estensioneOrizzonteMs ?? 0;
   const riferimento = catalogo.riferimento;
 
   verifica(
     Number.isSafeInteger(riferimento) &&
-    [82800000, 86400000, 90000000].includes(DAY),
+    [82800000, 86400000, 90000000].includes(DAY) &&
+    [0, 28800000].includes(estensione),
     'GIORNATA_INVALIDA'
   );
 
@@ -374,9 +409,10 @@ export async function validaPrenotazioniCpsatNcc({
       );
 
       const pickup = Date.parse(row.prelievo_il);
+      const daVolo = p.finestreDaVolo === true && ["arrivo", "partenza"].includes(row.volo_direzione);
 
       verifica(
-        Number.isFinite(pickup),
+        daVolo || Number.isFinite(pickup),
         'PRELIEVO_INVALIDO',
         id
       );
@@ -386,10 +422,11 @@ export async function validaPrenotazioniCpsatNcc({
         pickup - p.tolleranzaMinuti * MIN
       );
 
-      const latest =
+      let latest =
         pickup + p.tolleranzaMinuti * MIN;
 
       let deadline = Infinity;
+      let arrivoMinimo = -Infinity;
 
       const direzione = row.volo_direzione;
 
@@ -409,6 +446,11 @@ export async function validaPrenotazioniCpsatNcc({
           flight -
           p.anticipoAeroportoMinuti * MIN;
 
+        if (daVolo) {
+          earliest = riferimento;
+          latest = deadline;
+          arrivoMinimo = deadline - p.anticipoExtraAeroportoMinuti * MIN;
+        }
         report.voliPartenzaVerificati++;
 
       } else if (direzione === 'arrivo') {
@@ -424,6 +466,11 @@ export async function validaPrenotazioniCpsatNcc({
           flight
         );
 
+        if (daVolo) {
+          const pronto = flight + p.preparazioneArrivoAeroportoMinuti * MIN;
+          earliest = Math.max(riferimento, pronto);
+          latest = pronto + p.attesaPasseggeroAeroportoMinuti * MIN;
+        }
         report.voliArrivoVerificati++;
 
       } else {
@@ -489,6 +536,7 @@ export async function validaPrenotazioniCpsatNcc({
         earliest,
         latest,
         deadline,
+        arrivoMinimo,
         diretta
       });
 
@@ -594,7 +642,7 @@ export async function validaPrenotazioniCpsatNcc({
       verifica(
         Number.isSafeInteger(orario) &&
         orario >= riferimento &&
-        orario < riferimento + DAY,
+        orario < riferimento + DAY + estensione,
         'ORARIO_FERMATA'
       );
 
@@ -710,7 +758,7 @@ export async function validaPrenotazioniCpsatNcc({
           );
 
           verifica(
-            orario <= r.deadline,
+            orario >= r.arrivoMinimo && orario <= r.deadline,
             'DEADLINE_VOLO',
             id
           );

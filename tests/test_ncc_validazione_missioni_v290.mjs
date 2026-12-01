@@ -431,3 +431,59 @@ console.log(
 if (superati === totale) {
   console.log('V290.2E.2E.5C TEST COMPLETATI');
 }
+
+
+{
+  const s = scenario();
+
+  s.missioni[0].logistica.arrivoBase =
+    '2026-11-28T00:30:00+01:00';
+
+  assert.equal(
+    validaMissioniNcc(s).valido,
+    true
+  );
+
+  console.log(
+    'PASS 045: rientro notturno con veicolo libero'
+  );
+}
+
+{
+  const s = scenario();
+
+  s.missioni[0].logistica.arrivoBase =
+    '2026-11-28T00:30:00+01:00';
+
+  s.occupati.add('2026-11-28/10');
+
+  assert.throws(
+    () => validaMissioniNcc(s),
+    e => e.code ===
+      'NCC_AUDIT_VEICOLO_OCCUPATO_GIORNO_SUCCESSIVO'
+  );
+
+  console.log(
+    'PASS 045: rientro notturno con veicolo occupato'
+  );
+}
+
+{
+  const s = scenario();
+
+  s.missioni[0].logistica.arrivoBase =
+    '2026-11-28T00:00:00+01:00';
+
+  s.occupati.add('2026-11-28/10');
+
+  assert.equal(
+    validaMissioniNcc(s).valido,
+    true
+  );
+
+  console.log(
+    'PASS 045: rientro esattamente a mezzanotte'
+  );
+}
+
+console.log('TEST OCCUPAZIONE NOTTURNA 045 SUPERATO');

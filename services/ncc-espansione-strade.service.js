@@ -9,12 +9,49 @@ function parole(nome) {
 }
 
 function compatibile(breve, estesa) {
+  if ([...breve.slice(1), ...estesa.slice(1)].some(p => /^(?:[ivxlcdm]{2,}|[ivx])$/i.test(p))) return false;
   if (breve[0] !== estesa[0] || estesa.length < breve.length ||
       estesa.slice(1).some(p => /\d/.test(p))) return false;
   const nome = breve.slice(1);
   const candidato = estesa.slice(-nome.length);
   return nome.at(-1)?.length >= 3 && nome.every((p, i) =>
     p === candidato[i] || (p.length === 1 && candidato[i].startsWith(p)));
+}
+
+// NCC_ESPANSIONE_V293C1
+function compatibileSequenza(breve, estesa) {
+  if (breve[0] !== estesa[0] || breve.length < 3 || estesa.length <= breve.length || estesa.length - breve.length > 2) return false;
+  if ([...breve.slice(1), ...estesa.slice(1)].some(p => /\d/.test(p) || /^(?:[ivxlcdm]{2,}|[ivx])$/i.test(p))) return false;
+  if (breve.at(-1) !== estesa.at(-1) || breve.at(-1).length < 3) return false;
+  const x = breve.slice(1,-1);
+  const y = estesa.slice(1,-1);
+  let i = 0;
+  for (const q of y) {
+    const a = x[i];
+    if (a && (a === q || (a.length === 1 && q.startsWith(a)))) i++;
+  }
+  return i === x.length;
+}
+
+// NCC_ESPANSIONE_V293C3
+export function classificaNomiStradaNcc(strada, nomi) {
+  const chiave = normalizzaNomeStrada(strada);
+  const esatti = new Map();
+  const candidati = new Map();
+  for (const nome of nomi) {
+    const k = normalizzaNomeStrada(nome);
+    const confronto = confrontaStradeNcc(strada, nome);
+    if (k === chiave) esatti.set(k,nome);
+    if (k === chiave || compatibile(parole(strada), parole(nome)) ||
+        compatibileSequenza(parole(strada), parole(nome)) ||
+        (parole(nome).length === 3 && parole(strada).length === 4 && parole(nome)[1] === 'don' && parole(strada)[1] === 'don' && compatibileSequenza(parole(nome), parole(strada))) ||
+        confronto.compatibile) {
+      candidati.set(k,nome);
+    }
+  }
+  const elenco = [...candidati.values()];
+  const stato = elenco.length > 1 ? 'AMBIGUO' : esatti.size === 1 ? 'NOME_ESATTO' : elenco.length === 1 ? 'COMPATIBILE_UNIVOCO' : 'NON_TROVATO';
+  return { stato, nome: elenco.length === 1 ? elenco[0] : null, candidati: elenco };
 }
 
 export function scegliNomeStradaNcc(strada, nomi) {
@@ -24,6 +61,7 @@ export function scegliNomeStradaNcc(strada, nomi) {
   for (const nome of nomi) {
     const confronto = confrontaStradeNcc(strada, nome);
     if (compatibile(parole(strada), parole(nome)) ||
+        compatibileSequenza(parole(strada), parole(nome)) ||
         ['INIZIALI_COMPATIBILI', 'SPAZI_EQUIVALENTI'].includes(confronto.motivo)) {
       candidati.set(normalizzaNomeStrada(nome), nome);
     }

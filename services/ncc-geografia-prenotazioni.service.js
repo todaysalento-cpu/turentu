@@ -1,3 +1,5 @@
+import { verificaCorrispondenzaStradeOsmNcc } from './ncc-verifica-strade-osm.service.js';
+import { confrontaCiviciNcc } from './ncc-confronto-civici.service.js';
 import { riconosciLuogoNcc, salvaPuntoCatalogoOperatoreNcc } from './ncc-catalogo-luoghi.service.js';
 import { analizzaIndirizzoNcc } from './ncc-normalizzazione-indirizzi.service.js';
 import { normalizzaLocalita } from './ncc-locality-resolver.service.js';
@@ -55,8 +57,8 @@ const STATI = new Set([
   'ERRORE_API'
 ]);
 
-function errore(status, message) {
-  return Object.assign(new Error(message), { status });
+function errore(status, message, extra = {}) {
+  return Object.assign(new Error(message), { status }, extra);
 }
 
 function coordinateValide(lat, lon) {
@@ -408,12 +410,25 @@ export async function confermaPuntoGoogleNcc(pool, operatore, id, body = {}, dip
         : analisi.indirizzo;
       const stradaGoogle = componente('route')?.longText;
       const strada = confrontaStradeNcc(stradaRichiesta, stradaGoogle);
-      const civicoCoerente = analisi.civico &&
-        normalizzaLocalita(analisi.civico) === normalizzaLocalita(componente('street_number')?.longText);
-      const viaCoerente = Boolean(stradaGoogle && (
+      const civicoCoerente = confrontaCiviciNcc(analisi.civico, componente('street_number')?.longText);
+      // NCC_PRECISIONE_TERRITORIO_V3
+      const territorio = await guard.attendi(() =>
+        (dipendenze.verificaComune ?? verificaComuneNcc)(pool, { lat, lon, comuneAtteso }));
+      if (!territorio.valido) throw errore(400, 'Il punto scelto è fuori dal comune richiesto o non verificabile.');
+
+      const viaEsatta = Boolean(stradaGoogle && (
         normalizzaLocalita(stradaRichiesta) === normalizzaLocalita(stradaGoogle) ||
-        ['NOME_NORMALIZZATO', 'SPAZI_EQUIVALENTI', 'INIZIALI_COMPATIBILI'].includes(strada.motivo)
+        ['NOME_NORMALIZZATO', 'SPAZI_EQUIVALENTI'].includes(strada.motivo)
       ));
+      const verificaOsm = !viaEsatta && stradaGoogle && comuneAtteso && territorio.valido
+        ? await guard.attendi(() => verificaCorrispondenzaStradeOsmNcc(pool, stradaRichiesta, stradaGoogle, comuneAtteso, { verificaAlias: true, codiceIstatComune: territorio.comuneRilevato?.codiceIstat }))
+        : null;
+      guard.verifica();
+      const osmTerritorialmenteCoerente = verificaOsm?.valido === true &&
+        Boolean(territorio.comuneRilevato?.codiceIstat) &&
+        verificaOsm.richiesto?.codiceIstatComune === territorio.comuneRilevato.codiceIstat &&
+        verificaOsm.restituito?.codiceIstatComune === territorio.comuneRilevato.codiceIstat;
+      const viaCoerente = viaEsatta || osmTerritorialmenteCoerente;
 
       const civicoGoogle = componente('street_number')?.longText;
 
@@ -467,14 +482,20 @@ export async function confermaPuntoGoogleNcc(pool, operatore, id, body = {}, dip
       ) {
         throw errore(
           400,
-          'Il punto scelto non conferma il nome della struttura oppure via, civico e comune.'
+          'Il punto scelto non conferma il nome della struttura oppure via, civico e comune.',
+          {
+            diagnosticaAlias: verificaOsm?.diagnosticaAlias ? {
+              ...verificaOsm.diagnosticaAlias,
+              nomeRichiesto: stradaRichiesta,
+              nomeRestituitoGoogle: stradaGoogle,
+              autorizzaValidazioneAutomatica: false,
+              puntoPrelievo: null
+            } : null
+          }
         );
       }
 
-      // NCC_PRECISIONE_TERRITORIO_V3
-      const territorio = await guard.attendi(() =>
-        (dipendenze.verificaComune ?? verificaComuneNcc)(pool, { lat, lon, comuneAtteso }));
-      if (!territorio.valido) throw errore(400, 'Il punto scelto è fuori dal comune richiesto o non verificabile.');
+
 
       if (
         posizioneIndicativa &&
@@ -507,7 +528,14 @@ export async function confermaPuntoGoogleNcc(pool, operatore, id, body = {}, dip
         civicoVerificatoDaGoogle:
           Boolean(civicoCoerente && viaCoerente),
         confermatoDaOperatore: true,
-        operatoreId: String(operatore)
+        operatoreId: String(operatore),
+        diagnosticaAlias: verificaOsm?.diagnosticaAlias ? {
+          ...verificaOsm.diagnosticaAlias,
+          nomeRichiesto: stradaRichiesta,
+          nomeRestituitoGoogle: stradaGoogle,
+          autorizzaValidazioneAutomatica: false,
+          puntoPrelievo: null
+        } : null
       };
       if (riusaPunto === true && !poiIdentificato) {
         throw errore(400, 'Il riuso è disponibile per un luogo identificato per nome.');

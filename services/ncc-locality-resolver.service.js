@@ -125,7 +125,7 @@ export async function riconosciLocalita(
 
   // Ricerca nel testo completo solo se non esiste
   // una corrispondenza esatta.
-  if (!candidati.length) {
+  if (!candidati.length && options.soloEsatta !== true) {
     const testoSpaziato = ` ${testo} `;
 
     for (const row of localita) {

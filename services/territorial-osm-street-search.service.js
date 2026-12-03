@@ -10,7 +10,7 @@ export const VERSIONE_STREET_SEARCH =
   'TURENTU_STREET_SEARCH_V1';
 
 export const VERSIONE_MOTORE_STREET_SEARCH =
-  'TURENTU_STREET_SEARCH_V1_8_1';
+  'TURENTU_STREET_SEARCH_V1_9_2';
 
 // Dizionario prudenziale per abbreviazioni cartografiche.
 const NOMI_PROPRI = new Set(`
@@ -89,6 +89,16 @@ const HIGHWAY_AMMESSI = [
   'road', 'minor'
 ];
 
+const HIGHWAY_RIFERIMENTI = ['motorway','trunk','primary','secondary','tertiary'];
+
+export function normalizzaRiferimentoStradale(value) {
+  const s = String(value ?? '').trim().toUpperCase();
+  const m = s.match(/^(SS|S\.S\.|SP|S\.P\.|SR|S\.R\.|A|STRADA\s+STATALE|STRADA\s+PROVINCIALE|STRADA\s+REGIONALE|AUTOSTRADA\s+A)\s*(\d{1,4})(?:\s*(BIS|TER|QUATER|DIRA|DIR|VAR|RACC|[A-Z]))?$/);
+  if (!m) return null;
+  const tipo = ({'STRADA STATALE':'SS','STRADA PROVINCIALE':'SP','STRADA REGIONALE':'SR'})[m[1].replace(/\s+/g,' ')] ?? m[1].replace(/\./g,'').replace(/^AUTOSTRADA\s+/,'');
+  return tipo + m[2] + (m[3] ?? '');
+}
+
 const ALIAS_AMMESSI = [
   'official_name',
   'alt_name',
@@ -122,7 +132,7 @@ function esito(stato, extra = {}) {
 // NCC_CARREGGIATE_CARTOGRAFICHE_V181
 // Non certifica connessioni percorribili o punti di prelievo.
 async function verificaDoppiaCarreggiata(
-  db, codice, nome, geometriaAttesa
+  db, codice, nome, geometriaAttesa, riferimento = null
 ) {
   const { rows } = await db.query(`
     WITH originali AS MATERIALIZED (
@@ -131,6 +141,7 @@ async function verificaDoppiaCarreggiata(
       WHERE codice_istat_comune = $1
         AND nome_normalizzato = $2
         AND highway = ANY($3::text[])
+        AND ($5::text IS NULL OR UPPER(REGEXP_REPLACE(tags->>'ref','[[:space:]]+','','g')) = $5)
     ),
     requisiti AS (
       SELECT
@@ -301,8 +312,9 @@ async function verificaDoppiaCarreggiata(
   `, [
     codice,
     nome,
-    HIGHWAY_AMMESSI,
-    geometriaAttesa
+    riferimento ? HIGHWAY_RIFERIMENTI : HIGHWAY_AMMESSI,
+    geometriaAttesa,
+    riferimento
   ]);
 
   return rows[0]?.compatibile === true;
@@ -314,7 +326,8 @@ export async function cercaStradaOsm(
     codiceIstatComune,
     indirizzo,
     civico,
-    localitaGid = null
+    localitaGid = null,
+    soloRiferimentoCartografico = false
   }
 ) {
   const codice = String(
@@ -341,11 +354,16 @@ export async function cercaStradaOsm(
     return esito('STRADA_NON_VALIDA');
   }
 
+  const riferimento = soloRiferimentoCartografico === true
+    ? normalizzaRiferimentoStradale(indirizzo) : null;
+  if (soloRiferimentoCartografico && (!riferimento || localitaGid !== null)) {
+    return esito('STRADA_NON_VALIDA');
+  }
   const nomi = [originale];
 
   // Conserva la denominazione completa come prima
   // scelta: alcuni nomi stradali terminano con numeri.
-  if (civico) {
+  if (civico && !riferimento) {
     const suffisso = ' ' + normalizzaNomeStrada(civico);
 
     if (originale.endsWith(suffisso)) {
@@ -368,7 +386,7 @@ export async function cercaStradaOsm(
   const nomeBreve = nomi.at(-1);
   const abbreviazione = analizzaAbbreviazione(nomeBreve);
 
-  if (abbreviazione) {
+  if (abbreviazione && !riferimento) {
     tentativi.push({
       nome: nomeBreve,
       abbreviazione
@@ -397,7 +415,8 @@ export async function cercaStradaOsm(
         FROM public.territorial_osm_strade_attive s
         WHERE s.codice_istat_comune = $1
           AND $6::text IS NULL
-          AND s.nome_normalizzato = $2
+          AND (($9::text IS NULL AND s.nome_normalizzato = $2)
+            OR ($9::text IS NOT NULL AND UPPER(REGEXP_REPLACE(s.tags->>'ref','[[:space:]]+','','g')) = $9))
           AND s.highway = ANY($3::text[])
 
         UNION ALL
@@ -405,6 +424,7 @@ export async function cercaStradaOsm(
         SELECT s.*, 2 AS priorita
         FROM public.territorial_osm_strade_attive s
         WHERE s.codice_istat_comune = $1
+          AND $9::text IS NULL
           AND s.highway = ANY($3::text[])
           AND $6::text IS NULL
           AND EXISTS (
@@ -422,6 +442,7 @@ export async function cercaStradaOsm(
         WHERE s.codice_istat_comune = $1
           AND s.highway = ANY($3::text[])
           AND $6::text IS NOT NULL
+          AND $9::text IS NULL
           AND split_part(s.nome_normalizzato, ' ', 1) = $6
           AND s.nome_normalizzato LIKE '% ' || $7::text
           AND cardinality(
@@ -443,6 +464,7 @@ export async function cercaStradaOsm(
         WHERE s.codice_istat_comune = $1
           AND s.highway = ANY($3::text[])
           AND $6::text IS NOT NULL
+          AND $9::text IS NULL
           AND EXISTS (
             SELECT 1
             FROM public.territorial_osm_strade_alias_attivi a
@@ -537,6 +559,7 @@ export async function cercaStradaOsm(
              n.nome_normalizzato
          AND s.codice_istat_comune = $1
          AND s.highway = ANY($3::text[])
+         AND ($9::text IS NULL OR UPPER(REGEXP_REPLACE(s.tags->>'ref','[[:space:]]+','','g')) = $9)
         LEFT JOIN territorio t ON TRUE
         WHERE (
           SELECT COUNT(*)
@@ -669,12 +692,13 @@ export async function cercaStradaOsm(
     `, [
       codice,
       nome,
-      HIGHWAY_AMMESSI,
+      riferimento ? HIGHWAY_RIFERIMENTI : HIGHWAY_AMMESSI,
       ALIAS_AMMESSI,
       localitaGid,
       abbreviazione?.tipo ?? null,
       abbreviazione?.cognome ?? null,
-      abbreviazione?.iniziale ?? null
+      abbreviazione?.iniziale ?? null,
+      riferimento
     ]);
 
     if (!rows.length) continue;
@@ -745,8 +769,9 @@ export async function cercaStradaOsm(
         await verificaDoppiaCarreggiata(
           db,
           codice,
-          nome,
-          r.geometria_geojson
+          riferimento ? normalizzaNomeStrada(r.nome) : nome,
+          r.geometria_geojson,
+          riferimento
         );
     }
 
@@ -875,8 +900,9 @@ export async function cercaStradaOsm(
       civicoRichiesto:
         nome === originale ? null : civico ?? null,
       civicoVerificato: false,
+      ...(riferimento ? { riferimentoStradale: riferimento } : {}),
       corrispondenza:
-        Number(r.priorita) === 1
+        riferimento ? 'RIFERIMENTO_ESATTO' : Number(r.priorita) === 1
           ? 'NOME_ESATTO'
           : Number(r.priorita) === 2
             ? 'ALIAS_ESATTO'

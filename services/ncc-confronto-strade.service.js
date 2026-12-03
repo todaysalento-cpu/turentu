@@ -39,7 +39,7 @@ function analizza(value) {
   return {
     tipo,
     parole: parole.filter(
-      p => !ARTICOLI.has(p)
+      (p, i) => !ARTICOLI.has(p) || (p === 'i' && i === parole.length - 1)
     )
   };
 }
@@ -67,6 +67,32 @@ export function confrontaStradeNcc(a, b) {
   if ([...x.parole, ...y.parole].every(parola => /^\p{L}+$/u.test(parola)) &&
     x.parole.join('') === y.parole.join('')) {
     return risultato(true, 'SPAZI_EQUIVALENTI');
+  }
+
+  // NCC_CONFRONTO_STRADE_V293C2
+  const inizialeEsplicita = (value, lettera) => {
+    const tokens = String(value ?? '').toLowerCase().match(/(?:^|\s)[ivx]\.(?=\s|$)/g) ?? [];
+    return tokens.some(t => t.trim() === lettera + '.');
+  };
+  const inizialeRomanaCompatibile = (breve, estesa, originale) => {
+    if (breve.length !== estesa.length || breve.length < 2) return false;
+    if (breve.at(-1) !== estesa.at(-1) || breve.at(-1).length < 3) return false;
+    let iniziali = 0;
+    const ok = breve.every((t,i) => {
+      const q = estesa[i];
+      if (/\d/.test(t) || /\d/.test(q)) return false;
+      if (/^(?:[ivxlcdm]{2,}|[ivx])$/i.test(t)) {
+        if (i === breve.length-1 || !/^[ivx]$/i.test(t) || !inizialeEsplicita(originale,t) || q.length < 3 || !q.startsWith(t) || /^[ivxlcdm]+$/i.test(q)) return false;
+        iniziali++;
+        return true;
+      }
+      if (/^(?:[ivxlcdm]{2,}|[ivx])$/i.test(q)) return false;
+      return t === q;
+    });
+    return ok && iniziali === 1;
+  };
+  if (inizialeRomanaCompatibile(x.parole,y.parole,a) || inizialeRomanaCompatibile(y.parole,x.parole,b)) {
+    return risultato(true, 'INIZIALI_ROMANE_COMPATIBILI');
   }
 
   const ultimoX = x.parole.at(-1);

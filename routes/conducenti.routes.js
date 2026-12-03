@@ -97,6 +97,8 @@ export function creaRouterConducenti({
           error: err.message
         };
 
+        if (err.diagnosticaAlias) risposta.diagnosticaAlias = err.diagnosticaAlias;
+
         if (err.status === 429) {
           risposta.code = 'NCC_SIMULAZIONE_NON_DISPONIBILE';
         }

@@ -2,7 +2,7 @@
 import { analizzaIndirizzoNcc } from './ncc-normalizzazione-indirizzi.service.js';
 import { normalizzaLocalita, cercaAliasLocalita } from './ncc-locality-resolver.service.js';
 import {
-  cercaStradaOsm
+  cercaStradaOsm, normalizzaRiferimentoStradale
 } from './territorial-osm-street-search.service.js';
 
 
@@ -401,6 +401,25 @@ export async function ottieniContestoMappaNcc(db, indirizzo) {
 
   let esitoStrada = null;
 
+  // V191: esclusivamente mappa, territorio esplicito e riferimento integrale.
+  const riferimento = !analisi.ambiguo && !analisi.codiceAeroporto &&
+    !analisi.separatoreTerritorialeInferito && !localita &&
+    analisi.originale.includes(',') && !/[()]/.test(analisi.originale) &&
+    (!analisi.puntoInteresse || analisi.puntoInteresse.trim() === String(analisi.indirizzo ?? '').trim())
+    ? normalizzaRiferimentoStradale(analisi.indirizzo) : null;
+  if (riferimento) {
+    const strada = await cercaStradaOsm(db, {
+      codiceIstatComune: candidato.codice_istat_comune,
+      indirizzo: analisi.indirizzo,
+      soloRiferimentoCartografico: true
+    });
+    esitoStrada = strada.stato;
+    if (strada.stato === 'STRADA_RICONOSCIUTA' && strada.geometriaStrada &&
+        strada.corrispondenza === 'RIFERIMENTO_ESATTO' && strada.puntoPrelievo === null) {
+      return {...strada, stato:'DISPONIBILE', comune:candidato.nome_comune, puntoPrelievo:null};
+    }
+  }
+
   const indirizzoStradale =
     /^(via|viale|piazza|piazzetta|piazzale|corso|vico|vicolo|largo|contrada|strada)\b/i
       .test(analisi.indirizzo ?? '');
@@ -422,6 +441,7 @@ export async function ottieniContestoMappaNcc(db, indirizzo) {
     !/[()]/.test(analisi.originale);
 
   if (
+    !riferimento &&
     !analisi.ambiguo &&
     (
       (indirizzoStradale && !analisi.puntoInteresse) ||

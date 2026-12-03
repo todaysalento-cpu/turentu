@@ -25,6 +25,7 @@ export function creaRiutilizzoGeograficoNcc(
     nuoveElaborazioni: 0,
     cacheHit: 0,
     automaticiScaduti: 0,
+    automaticiNonUtilizzabili: 0,
     catalogoDaRivalutare: 0,
     controlliCatalogo: 0,
     cacheHitCatalogo: 0,
@@ -208,7 +209,11 @@ export function creaRiutilizzoGeograficoNcc(
     }
 
     if (stato === 'VALIDATO_AUTO') {
-      stats.automaticiScaduti++;
+      if (verifica.statoEffettivo === 'SCADUTO') {
+        stats.automaticiScaduti++;
+      } else {
+        stats.automaticiNonUtilizzabili++;
+      }
     }
 
     if (stato === 'VALIDATO_CATALOGO') {

@@ -5,20 +5,159 @@ export function normalizzaAliasNcc(value) {
  return String(value ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
-export async function riconosciLuogoNcc(db, indirizzo, operatore = null) {
- const analisi = analizzaIndirizzoNcc(indirizzo);
- const aeroportoBds = analisi.codiceAeroporto === 'BDS' &&
-  normalizzaAliasNcc(analisi.indirizzo) === 'aeroporto di brindisi' &&
-  normalizzaAliasNcc(analisi.comune) === 'brindisi';
- const alias = aeroportoBds ? 'bds' : normalizzaAliasNcc(indirizzo);
- if (!alias) return { stato: 'NON_TROVATO', luogo: null };
- const { rows } = await db.query(
-  'SELECT DISTINCT l.id,l.codice,l.nome,l.categoria,l.codice_iata,l.comune,l.codice_istat_comune,l.attivo FROM public.catalogo_luoghi l JOIN public.catalogo_luoghi_alias a ON a.luogo_id=l.id WHERE a.attivo AND a.alias_normalizzato=$1 AND (l.operatore_id IS NULL OR l.operatore_id=$2) ORDER BY l.id',
-  [alias, operatore]
- );
- if (!rows.length) return { stato: 'NON_TROVATO', luogo: null };
- if (rows.length > 1) return { stato: 'AMBIGUO', luogo: null, candidati: rows };
- return { stato: 'RICONOSCIUTO', luogo: rows[0] };
+
+// NCC_CATALOGO_IATA_V1
+
+export async function riconosciLuogoNcc(
+  db,
+  indirizzo,
+  operatore = null
+) {
+  const analisi = analizzaIndirizzoNcc(indirizzo);
+  const alias = normalizzaAliasNcc(indirizzo);
+
+  const iata = analisi.codiceAeroporto ??
+    (/^[A-Z]{3}$/.test(String(indirizzo ?? '').trim())
+      ? String(indirizzo).trim()
+      : null);
+
+  if (!alias) {
+    return { stato: 'NON_TROVATO', luogo: null };
+  }
+
+  if (iata) {
+    const { rows } = await db.query(
+      `SELECT
+          l.id,
+          l.codice,
+          l.nome,
+          l.categoria,
+          l.codice_iata,
+          l.comune,
+          l.codice_istat_comune,
+          l.attivo
+        FROM public.catalogo_luoghi l
+        WHERE l.categoria = 'AEROPORTO'
+          AND UPPER(l.codice_iata) = $1
+          AND (
+            l.operatore_id IS NULL
+            OR l.operatore_id = $2
+          )
+        ORDER BY l.id`,
+      [iata.toUpperCase(), operatore]
+    );
+
+    if (rows.length > 1) {
+      return {
+        stato: 'AMBIGUO',
+        luogo: null,
+        candidati: rows
+      };
+    }
+
+    if (rows.length === 1) {
+      const luogo = rows[0];
+
+      if (
+        analisi.comune &&
+        normalizzaAliasNcc(analisi.comune) !==
+          normalizzaAliasNcc(luogo.comune)
+      ) {
+        return {
+          stato: 'AMBIGUO',
+          luogo: null,
+          motivo: 'COMUNE_IATA_INCOERENTE',
+          candidati: [luogo]
+        };
+      }
+
+      if (analisi.codiceAeroporto) {
+        const nome = normalizzaAliasNcc(
+          analisi.indirizzo
+        );
+
+        const { rows: aliasValidi } = await db.query(
+          `SELECT alias_normalizzato
+            FROM public.catalogo_luoghi_alias
+            WHERE luogo_id = $1
+              AND attivo`,
+          [luogo.id]
+        );
+
+        const nomi = new Set([
+          normalizzaAliasNcc(luogo.nome),
+          ...aliasValidi.map(
+            a => a.alias_normalizzato
+          )
+        ]);
+
+        if (!nomi.has(nome)) {
+          return {
+            stato: 'AMBIGUO',
+            luogo: null,
+            motivo: 'NOME_IATA_NON_CONFERMATO',
+            candidati: [luogo]
+          };
+        }
+      }
+
+      return {
+        stato: 'RICONOSCIUTO',
+        luogo
+      };
+    }
+
+    if (analisi.codiceAeroporto) {
+      return {
+        stato: 'AEROPORTO_NON_CENSITO',
+        luogo: null,
+        codiceIata: iata
+      };
+    }
+  }
+
+  const { rows } = await db.query(
+    `SELECT DISTINCT
+        l.id,
+        l.codice,
+        l.nome,
+        l.categoria,
+        l.codice_iata,
+        l.comune,
+        l.codice_istat_comune,
+        l.attivo
+      FROM public.catalogo_luoghi l
+      JOIN public.catalogo_luoghi_alias a
+        ON a.luogo_id = l.id
+      WHERE a.attivo
+        AND a.alias_normalizzato = $1
+        AND (
+          l.operatore_id IS NULL
+          OR l.operatore_id = $2
+        )
+      ORDER BY l.id`,
+    [alias, operatore]
+  );
+
+  if (!rows.length) {
+    return {
+      stato: 'NON_TROVATO',
+      luogo: null
+    };
+  }
+
+  if (rows.length > 1) {
+    return {
+      stato: 'AMBIGUO',
+      luogo: null,
+      candidati: rows
+    };
+  }
+
+  return {
+    stato: 'RICONOSCIUTO',
+    luogo: rows[0]
+  };
 }
 
 export async function cercaPuntiOperativiNcc(db, luogoId, ruolo) {

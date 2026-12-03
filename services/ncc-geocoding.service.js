@@ -1,3 +1,5 @@
+import { verificaCorrispondenzaStradeOsmNcc } from './ncc-verifica-strade-osm.service.js';
+import { confrontaCiviciNcc } from './ncc-confronto-civici.service.js';
 // NCC_GEO_DISTRIBUTED_V26
 // NCC_GEO_INTEGRATION_V25
 import { creaGeografiaGuardNcc } from './ncc-geografia-guard.service.js';
@@ -380,7 +382,8 @@ export function creaGeocodingNcc(
     result,
     comuneAtteso,
     indirizzo,
-    localitaGid = null
+    localitaGid = null,
+    analisiOriginale = null
   ) {
     const lat = result.geometry?.location?.lat;
     const lon = result.geometry?.location?.lng;
@@ -422,21 +425,34 @@ export function creaGeocodingNcc(
     const civicoCoerente = Boolean(
       civicoRichiesto &&
       civico &&
-      chiave(civicoRichiesto) === chiave(civico)
+      confrontaCiviciNcc(civicoRichiesto, civico)
     );
 
-    const confrontoStrada = confrontaStradeNcc(stradaRichiesta, strada);
-    const nomeStradaCoerente = Boolean(strada && (
-      chiave(stradaRichiesta) === chiave(strada) ||
-      confrontoNomeStrada(stradaRichiesta, comuneAtteso) === confrontoNomeStrada(strada, comuneAtteso) ||
-      ['NOME_NORMALIZZATO', 'SPAZI_EQUIVALENTI', 'INIZIALI_COMPATIBILI'].includes(confrontoStrada.motivo)
+    // NCC_GEOCODING_OSM_V293C3C3
+    const originaleStrada = analisiOriginale?.civico
+    ? analisiOriginale.indirizzo.slice(0, -analisiOriginale.civico.length).trim().replace(/,$/, '')
+    : analisiOriginale?.indirizzo ?? stradaRichiesta;
+    const confrontoStrada = confrontaStradeNcc(originaleStrada, strada);
+    const nomeEsatto = Boolean(strada && (
+      chiave(originaleStrada) === chiave(strada) ||
+      confrontoNomeStrada(originaleStrada, comuneAtteso) === confrontoNomeStrada(strada, comuneAtteso) ||
+      ['NOME_NORMALIZZATO', 'SPAZI_EQUIVALENTI'].includes(confrontoStrada.motivo)
     ));
+    const verificaOsm = !nomeEsatto && strada && comuneAtteso && territorio.valido
+      ? await guard.attendi(() => verificaCorrispondenzaStradeOsmNcc(db, originaleStrada, strada, comuneAtteso, { verificaAlias: true, codiceIstatComune: territorio.comuneRilevato?.codiceIstat }))
+      : null;
+    guard.verifica();
+    const osmTerritorialmenteCoerente = verificaOsm?.valido === true &&
+      Boolean(territorio.comuneRilevato?.codiceIstat) &&
+      verificaOsm.richiesto?.codiceIstatComune === territorio.comuneRilevato.codiceIstat &&
+      verificaOsm.restituito?.codiceIstatComune === territorio.comuneRilevato.codiceIstat;
+    const nomeStradaCoerente = nomeEsatto || osmTerritorialmenteCoerente;
 
     const nomeInvertito = !nomeStradaCoerente && territorio.valido &&
       (!localitaGid || localitaTerritoriale?.valido === true) &&
       result.partial_match !== true && precisione === 'ROOFTOP' &&
       chiave(paese) === 'italia' && civicoCoerente &&
-      await guard.attendi(() => verificaNomeStradaleInvertitoNcc(db, comuneAtteso, stradaRichiesta, strada));
+      await guard.attendi(() => verificaNomeStradaleInvertitoNcc(db, comuneAtteso, originaleStrada, strada));
     const stradaCoerente = nomeStradaCoerente || Boolean(nomeInvertito);
 
     const affidabile =
@@ -460,7 +476,8 @@ export function creaGeocodingNcc(
       civicoCoerente,
       stradaCoerente,
       stradaCompatibile: confrontoStrada.compatibile,
-      motivoConfrontoStrada: nomeInvertito ? 'NOME_INVERTITO_CONFERMATO_OSM' : confrontoStrada.motivo,
+      motivoConfrontoStrada: verificaOsm?.valido ? 'NOME_CONFERMATO_OSM' : nomeInvertito ? 'NOME_INVERTITO_CONFERMATO_OSM' : confrontoStrada.motivo,
+      verificaOsm,
       partialMatch: result.partial_match === true,
       territorio,
       localitaTerritoriale,
@@ -604,7 +621,8 @@ export function creaGeocodingNcc(
             r,
             comuneAtteso,
             indirizzoRicerca,
-            localitaGid
+            localitaGid,
+            analisi
           )
         )
       );

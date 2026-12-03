@@ -39,12 +39,13 @@ export function analizzaIndirizzoNcc(value) {
   );
   const localitaConRiferimento = /^(vicino|di fronte|davanti|presso|angolo|ang\.)\s/i;
 
+  // NCC_AEROPORTI_IATA_V1
   const aeroporto = senzaProvincia.match(
-    /^(Aeroporto di .+?)\s*\(([A-Z]{3})\)\s*,\s*(.+)$/i
+    /^(Aeroporto(?:\s+.+?)?)\s*\(([A-Z]{3})\)(?:\s*,\s*(.+))?$/i
   );
 
   if (aeroporto) {
-    comune = pulisci(aeroporto[3].split(',').at(-1)).replace(/^\d{5}\s+/, '');
+    comune = aeroporto[3] ? pulisci(aeroporto[3].split(",").at(-1)).replace(/^\d{5}\s+/, "") : null;
 
     return {
       originale,
@@ -78,7 +79,7 @@ export function analizzaIndirizzoNcc(value) {
   if (comune) comune = comune.replace(/^\d{5}\s+/, '');
 
   indirizzo = indirizzo
-    .replace(/^DA\s+/i, '')
+    .replace(/^(?:DA\s+|C\s*\/\s*O\s+)/i, '')
     .replace(/^(\d+[a-z]?)\s+((?:via|viale|piazza|piazzetta|piazzale|corso|vico|vicolo|largo|contrada|strada)\s+.+)$/i, '$2 $1')
     .replace(/\bP\.?\s*TTA\b/gi, 'Piazzetta')
     .replace(/,\s*(?=\d+[a-z]?(?:\/[a-z0-9]+)?(?:$|\s*[-–—]?\s+(?:vicino|di fronte|davanti|presso)\b))/i, ' ')
@@ -160,6 +161,13 @@ export function analizzaIndirizzoNcc(value) {
     ambiguo = true;
   }
 
+  // NCC_NORMALIZZAZIONE_V293B2
+  const codaRiferimento = indirizzo.match(/^(.+?[ ,]\d+[a-z]?(?:\/[a-z0-9]+)?)\s*[-\u2013\u2014]\s*([\p{L}].*)$/iu);
+  if (codaRiferimento && prefissoStradale.test(indirizzo) && !prefissoStradale.test(codaRiferimento[2]) && !ambiguo) {
+    indirizzo = pulisci(codaRiferimento[1]);
+    note.push(pulisci(codaRiferimento[2]));
+  }
+
   // Riferimento a una struttura separato da un trattino, anche senza spazi.
   const strutturaSeparata = indirizzo.match(
     /^((?:via|viale|piazza|piazzetta|piazzale|corso|vico|vicolo|largo|contrada|strada)\s+.+?)\s*[-–—]\s*(.+)$/i
@@ -216,7 +224,13 @@ if (
     /^(VIALE|VIA|PIAZZALE|PIAZZETTA|PIAZZA|CORSO|VICOLO|VICO|LARGO|CONTRADA|STRADA)\b/i
       .test(indirizzo);
 
+  // NCC_NORMALIZZAZIONE_V293A
   if (stradale) {
+    const coda = indirizzo.match(/^(.+?\d[a-z]?(?:\/[a-z0-9]+)?)\s*[\u0096\u0097]\s*(.+)$/iu);
+    if (coda && comune && pulisci(coda[2]).toLocaleLowerCase('it') === comune.toLocaleLowerCase('it')) {
+      indirizzo = coda[1].trim();
+    }
+    indirizzo = indirizzo.replace(/(\d+)\s+([a-z])$/iu, '$1$2');
     civico = indirizzo.match(
       /(?:\s|,)(\d+[a-z]?(?:\/[a-z0-9]+)?)$/i
     )?.[1] ?? null;
@@ -224,7 +238,7 @@ if (
     puntoInteresse ??= indirizzo;
   }
 
-  if (note.length || alternative.length) {
+  if (note.some(n => !/^(?:interno|int\.?|scala|piano)\s+[a-z0-9]+$/i.test(n) || !civico) || alternative.length) {
     ambiguo = true;
   }
 

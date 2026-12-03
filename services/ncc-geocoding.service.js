@@ -1,3 +1,7 @@
+import { verificaRiusoCacheNcc, assegnaScadenzaGeograficaNcc } from './ncc-sicurezza-riuso.service.js';
+import { valutaSicurezzaIndirizzoNcc } from './ncc-sicurezza-indirizzo.service.js';
+import { risolviComuneNcc } from './ncc-risoluzione-comune.service.js';
+import { risolviAmministrazioneNcc } from './ncc-risoluzione-amministrativa.service.js';
 import { verificaCorrispondenzaStradeOsmNcc } from './ncc-verifica-strade-osm.service.js';
 import { confrontaCiviciNcc } from './ncc-confronto-civici.service.js';
 // NCC_GEO_DISTRIBUTED_V26
@@ -383,12 +387,13 @@ export function creaGeocodingNcc(
     comuneAtteso,
     indirizzo,
     localitaGid = null,
-    analisiOriginale = null
+    analisiOriginale = null,
+    codiceIstatAtteso = null
   ) {
     const lat = result.geometry?.location?.lat;
     const lon = result.geometry?.location?.lng;
 
-    const territorio = await guard.attendi(
+    let territorio = await guard.attendi(
       () => verificaComuneNcc(db, {
         lat,
         lon,
@@ -397,6 +402,11 @@ export function creaGeocodingNcc(
     );
 
     guard.verifica();
+
+    // NCC_GEOCODING_ISTAT_V294A3
+    if (codiceIstatAtteso && territorio.valido && String(territorio.comuneRilevato?.codiceIstat) !== String(codiceIstatAtteso)) {
+      territorio = { ...territorio, valido: false, stato: 'CODICE_ISTAT_NON_COMPATIBILE' };
+    }
 
     const localitaTerritoriale = localitaGid
       ? await guard.attendi(
@@ -492,12 +502,13 @@ export function creaGeocodingNcc(
   async function valutaPlaces(
     result,
     comuneAtteso,
-    localitaGid = null
+    localitaGid = null,
+    codiceIstatAtteso = null
   ) {
     const lat = result.location?.latitude;
     const lon = result.location?.longitude;
 
-    const territorio = await guard.attendi(
+    let territorio = await guard.attendi(
       () => verificaComuneNcc(db, {
         lat,
         lon,
@@ -506,6 +517,11 @@ export function creaGeocodingNcc(
     );
 
     guard.verifica();
+
+    // NCC_GEOCODING_PLACES_ISTAT_V294A31
+    if (codiceIstatAtteso && territorio.valido && String(territorio.comuneRilevato?.codiceIstat) !== String(codiceIstatAtteso)) {
+      territorio = { ...territorio, valido: false, stato: 'CODICE_ISTAT_NON_COMPATIBILE' };
+    }
 
     const localitaTerritoriale = localitaGid
       ? await guard.attendi(
@@ -543,6 +559,43 @@ export function creaGeocodingNcc(
     const analisi = analizzaIndirizzoNcc(originale);
     const normalizzato = analisi.normalizzato;
 
+    // NCC_GEOCODING_AMMINISTRATIVO_V294A1
+    // NCC_GEOCODING_SICUREZZA_V294A441
+    let amministrazione;
+    try {
+      amministrazione = await guard.attendi(() => risolviAmministrazioneNcc(db, originale));
+    } catch (error) {
+      guard.verifica();
+      stats.erroriApi++;
+      return { originale, normalizzato, analisi, valido: false, stato: 'ERRORE_API', motivo: 'CATALOGO_AMMINISTRATIVO_NON_DISPONIBILE', candidati: [] };
+    }
+    guard.verifica();
+
+    // NCC_GEOCODING_CONFLITTI_V294A21
+    if (['COMUNI_IN_CONFLITTO', 'LOCALITA_IN_CONFLITTO'].includes(amministrazione.stato)) {
+      stats.daVerificare++;
+      return { originale, normalizzato, analisi, amministrazione, valido: false, stato: 'AMBIGUO', motivo: amministrazione.stato, candidati: [] };
+    }
+
+    // NCC_GEOCODING_COMUNE_ESPLICITO_V294A442
+    if (comuneEsplicito && amministrazione.valido === true) {
+      let esplicito;
+      try {
+        esplicito = await guard.attendi(() => risolviComuneNcc(db, comuneEsplicito));
+        guard.verifica();
+      } catch (error) {
+        guard.verifica();
+        stats.erroriApi++;
+        return { originale, normalizzato, analisi, amministrazione, valido: false, stato: 'ERRORE_API', motivo: 'CATALOGO_AMMINISTRATIVO_NON_DISPONIBILE', candidati: [] };
+      }
+      if (!esplicito.valido || String(esplicito.codiceIstatComune) !== String(amministrazione.codiceIstatComune)) {
+        stats.daVerificare++;
+        return { originale, normalizzato, analisi, amministrazione, comuneEsplicito, valido: false, stato: 'AMBIGUO', motivo: esplicito.valido ? 'COMUNE_ESPLICITO_IN_CONFLITTO' : 'COMUNE_ESPLICITO_NON_VERIFICABILE', candidati: [] };
+      }
+    }
+
+    // NCC_GEOCODING_QUERY_V294A22
+    const usaAmministrazione = amministrazione.valido === true && !amministrazione.componenti?.tipoIndirizzo && Boolean(amministrazione.indirizzoBase && amministrazione.comune && amministrazione.codiceIstatComune) && (!amministrazione.localita || Boolean(amministrazione.localita.gid));
     const comuneInput =
       comuneEsplicito ??
       analisi.comune ??
@@ -566,8 +619,8 @@ export function creaGeocodingNcc(
     const recuperoComune = !comuneEsplicito && !frazione
       ? await guard.attendi(() => disambiguaComuneNcc(db, analisi, comuneInput, risoluzioneLocalita))
       : null;
-    const comuneAtteso = recuperoComune?.comune ?? frazione?.comune.nome ?? comuneInput;
-    const localitaRiconosciuta = recuperoComune?.localita ?? frazione ?? risoluzioneLocalita.localita;
+    const comuneAtteso = usaAmministrazione ? amministrazione.comune : (recuperoComune?.comune ?? frazione?.comune.nome ?? comuneInput);
+    const localitaRiconosciuta = usaAmministrazione ? amministrazione.localita : (recuperoComune?.localita ?? frazione ?? risoluzioneLocalita.localita);
     const richiedePerimetroLocalita = localitaRiconosciuta?.nome &&
       normalizzaLocalita(localitaRiconosciuta.nome) !== normalizzaLocalita(comuneAtteso);
     const localitaGid = richiedePerimetroLocalita ? localitaRiconosciuta.gid ?? null : null;
@@ -581,6 +634,7 @@ export function creaGeocodingNcc(
       comuneAtteso,
       analisi,
       risoluzioneLocalita,
+      amministrazione,
       valido: false
     };
 
@@ -596,7 +650,11 @@ export function creaGeocodingNcc(
 
     try {
       let motivoBudget;
-      const indirizzoRicerca = recuperoComune ?? (!localitaAmbigua && !analisi.ambiguo &&
+      // NCC_GEOCODING_ESPANSIONE_V294A33
+      const analisiAmministrativa = usaAmministrazione ? { ...analisi, indirizzo: amministrazione.indirizzoBase, civico: amministrazione.civico, normalizzato: [amministrazione.indirizzoBase, amministrazione.localita?.nome, amministrazione.comune, amministrazione.provincia?.sigla, 'Italia'].filter(Boolean).join(', ') } : null;
+      const espansioneAmministrativa = usaAmministrazione && !localitaAmbigua && !analisi.ambiguo && (!analisi.puntoInteresse || analisi.puntoInteresse === analisi.indirizzo) ? await guard.attendi(() => espandiIndirizzoStradaleNcc(db, analisiAmministrativa, amministrazione.comune, amministrazione.localita?.nome ?? null)) : null;
+      guard.verifica();
+      const indirizzoRicerca = usaAmministrazione ? { ...analisiAmministrativa, ...espansioneAmministrativa, query: [espansioneAmministrativa?.indirizzo ?? amministrazione.indirizzoBase, amministrazione.localita?.nome, amministrazione.comune, amministrazione.provincia?.sigla, 'Italia'].filter(Boolean).join(', ') } : recuperoComune ?? (!localitaAmbigua && !analisi.ambiguo &&
         (!analisi.puntoInteresse || analisi.puntoInteresse === analisi.indirizzo)
         ? await guard.attendi(() => espandiIndirizzoStradaleNcc(db, analisi, comuneAtteso, comuneInput))
         : { ...analisi, query: normalizzato });
@@ -622,7 +680,8 @@ export function creaGeocodingNcc(
             comuneAtteso,
             indirizzoRicerca,
             localitaGid,
-            analisi
+            usaAmministrazione ? { ...analisi, indirizzo: amministrazione.indirizzoBase, civico: amministrazione.civico } : analisi,
+            usaAmministrazione ? amministrazione.codiceIstatComune : null
           )
         )
       );
@@ -631,7 +690,8 @@ export function creaGeocodingNcc(
       // dell'indirizzo non deve essere approvata da sola.
       guard.verifica();
 
-      const contieneAmbiguita = analisi.ambiguo;
+      // NCC_GEOCODING_SICUREZZA_CONDIVISA_V294A635
+      const { contieneAmbiguita, analisiSicurezza, strutturaDaConfermare } = valutaSicurezzaIndirizzoNcc({ originale, analisi, amministrazione, usaAmministrazione });
       const verificaStrada = {
         query,
         espansioneOsm: query !== normalizzato,
@@ -655,7 +715,7 @@ export function creaGeocodingNcc(
       if (
         risultati.length === 1 &&
         candidati[0]?.affidabile &&
-        !contieneAmbiguita &&
+        !contieneAmbiguita && !strutturaDaConfermare &&
         !localitaAmbigua &&
         (!analisi.puntoInteresse || indirizzoRicerca.tipoStradaRecuperato ||
           (analisi.civico && analisi.puntoInteresse !== analisi.indirizzo))
@@ -672,7 +732,7 @@ export function creaGeocodingNcc(
 
       const candidatoStrada = candidati[0];
       if (risultati.length === 1 && candidatoStrada?.puntoStradale &&
-        !contieneAmbiguita && !localitaAmbigua &&
+        !contieneAmbiguita && !strutturaDaConfermare && !localitaAmbigua &&
         (!analisi.puntoInteresse || (analisi.riferimentoStradaleSeparato && !analisi.civico))) {
         stats.validati++;
         return {
@@ -683,7 +743,7 @@ export function creaGeocodingNcc(
       }
 
       const nomeUfficiale = confrontoNomeStrada(analisi.indirizzo, comuneAtteso);
-      if (!analisi.civico && !analisi.puntoInteresse && !contieneAmbiguita && !localitaAmbigua &&
+      if (!analisi.civico && !analisi.puntoInteresse && !contieneAmbiguita && !strutturaDaConfermare && !localitaAmbigua &&
         nomeUfficiale !== normalizzaLocalita(analisi.indirizzo) &&
         risultati.length === 1 && risultati[0].types?.includes('point_of_interest') &&
         !risultati[0].types.includes('route') && candidati[0]?.territorio?.valido &&
@@ -693,7 +753,7 @@ export function creaGeocodingNcc(
         guard.verifica();
         if (risultatiUfficiali?.length === 1 && risultatiUfficiali[0].types?.includes('route')) {
           const punto = await valutaGeocoding(risultatiUfficiali[0], comuneAtteso,
-            { indirizzo: nomeUfficiale, civico: null }, localitaGid);
+            { indirizzo: nomeUfficiale, civico: null }, localitaGid, null, usaAmministrazione ? amministrazione.codiceIstatComune : null);
           if (punto.puntoStradale && !punto.partialMatch) {
             stats.validati++;
             return {
@@ -719,7 +779,7 @@ export function creaGeocodingNcc(
       if (alternativi) {
         const valutati = await Promise.all(
           alternativi.map(
-            r => valutaPlaces(r, comuneAtteso, localitaGid)
+            r => valutaPlaces(r, comuneAtteso, localitaGid, usaAmministrazione ? amministrazione.codiceIstatComune : null)
           )
         );
 
@@ -739,7 +799,9 @@ export function creaGeocodingNcc(
               r,
               comuneAtteso,
               query,
-              localitaGid
+              localitaGid,
+              null,
+              usaAmministrazione ? amministrazione.codiceIstatComune : null
             ));
           }
         }
@@ -802,7 +864,7 @@ export function creaGeocodingNcc(
 
       if (
         unici.every(
-          c => c.territorio.stato === 'FUORI_COMUNE'
+          c => ['FUORI_COMUNE', 'CODICE_ISTAT_NON_COMPATIBILE'].includes(c.territorio.stato)
         )
       ) {
         stats.fuoriComune++;
@@ -810,13 +872,13 @@ export function creaGeocodingNcc(
         return {
           ...base,
           stato: 'FUORI_COMUNE',
-          ...classificaCandidatiNcc(unici, analisi),
+          ...classificaCandidatiNcc(unici, analisiSicurezza),
           verificaStrada,
           motivo: 'COORDINATE_FUORI_DAL_COMUNE_ATTESO'
         };
       }
 
-      const classificazione = classificaCandidatiNcc(unici, analisi);
+      const classificazione = classificaCandidatiNcc(unici, analisiSicurezza);
       stats.daVerificare++;
 
       return {
@@ -863,20 +925,34 @@ export function creaGeocodingNcc(
       comuneAtteso
     ]);
 
-    if (!cache.has(id)) {
-      cache.set(
-        id,
-        elabora(indirizzo, comuneAtteso)
-      );
+    // NCC_V294_CF_GOOGLE_CACHE
+    while (true) {
+      guard.verifica();
+      const promessa = cache.get(id);
+      if (!promessa) {
+        const nuova = elabora(indirizzo, comuneAtteso).then(r => assegnaScadenzaGeograficaNcc(r));
+        cache.set(id, nuova);
+        try {
+          return await guard.attendi(() => nuova);
+        } catch (error) {
+          if (cache.get(id) === nuova) cache.delete(id);
+          throw error;
+        }
+      }
+      const precedente = await guard.attendi(() => promessa);
+      guard.verifica();
+      if (cache.get(id) !== promessa) continue;
+      if (precedente?.valido === true && precedente.stato === 'VALIDATO_AUTO') {
+        const verifica = await verificaRiusoCacheNcc(db, indirizzo, { ...precedente, comuneAtteso: comuneAtteso ?? precedente.comuneAtteso }, { guard });
+        guard.verifica();
+        if (cache.get(id) !== promessa) continue;
+        if (verifica.valido !== true) {
+          cache.delete(id);
+          continue;
+        }
+      }
+      return precedente;
     }
-
-    const risultato = await guard.attendi(
-      () => cache.get(id)
-    );
-
-    guard.verifica();
-
-    return risultato;
   }
 
   return {

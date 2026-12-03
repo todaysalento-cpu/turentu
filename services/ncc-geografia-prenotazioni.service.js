@@ -1,3 +1,4 @@
+import { verificaRiusoAutomaticoNcc, verificaRiusoCacheNcc, assegnaScadenzaGeograficaNcc } from './ncc-sicurezza-riuso.service.js';
 import { verificaCorrispondenzaStradeOsmNcc } from './ncc-verifica-strade-osm.service.js';
 import { confrontaCiviciNcc } from './ncc-confronto-civici.service.js';
 import { riconosciLuogoNcc, salvaPuntoCatalogoOperatoreNcc } from './ncc-catalogo-luoghi.service.js';
@@ -131,7 +132,7 @@ function normalizzaEsito(r) {
   const lat = r?.lat ?? p.lat;
   const lon = r?.lon ?? p.lon;
 
-  const valido =
+  let valido =
     r?.valido === true &&
     STATI_VALIDI.has(stato) &&
     coordinateValide(lat, lon);
@@ -142,14 +143,23 @@ function normalizzaEsito(r) {
 
   const fonte = r?.fonte ?? p.fonte ?? null;
 
-  // Scadenza prudenziale iniziale.
+  // NCC_NORMALIZZAZIONE_SCADENZA_RIGOROSA_V294A648B93
+  const automaticoOrdinario = stato === 'VALIDATO_AUTO' && fonte !== 'OPENSTREETMAP_TERMINAL';
+  let motivoScadenza = null;
+  if (valido && automaticoOrdinario && !(Date.parse(r?.geoScadeIl) > Date.now())) {
+    valido = false;
+    stato = 'DA_VERIFICARE';
+    motivoScadenza = r?.geoScadeIl == null ? 'SCADENZA_GEOGRAFICA_MANCANTE' : 'COORDINATE_SCADUTE';
+  }
+
+  // NCC_SCADENZA_ORIGINALE_V294A648B1
   const scadenza = valido
     ? (
         stato === 'VALIDATO_CATALOGO'
           ? r.geoScadeIl ?? null
-          : r?.riutilizzato === true ? r.geoScadeIl : new Date(
-              Date.now() + 24 * 60 * 60 * 1000
-            ).toISOString()
+          : stato === 'VALIDATO_AUTO' && fonte !== 'OPENSTREETMAP_TERMINAL'
+            ? r.geoScadeIl
+            : r?.riutilizzato === true ? r.geoScadeIl : new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
       )
     : null;
 
@@ -179,10 +189,11 @@ function normalizzaEsito(r) {
     scadenza,
 
     dettaglio: {
-      motivo: r?.motivo ?? null,
+      motivo: motivoScadenza ?? r?.motivo ?? null,
       comuneAtteso: r?.comuneAtteso ?? null,
-      precisione: p.precisione ?? null,
-      posizioneIndicativa: p.posizioneIndicativa === true,
+      // NCC_NORMALIZZAZIONE_INDICATIVA_V294A648A
+      precisione: r?.precisione ?? p.precisione ?? null,
+      posizioneIndicativa: [r?.posizioneIndicativa, p.posizioneIndicativa].includes(true),
       ...(r?.verificaStrada && { verificaStrada: r.verificaStrada }),
       richiedeVerifica: !valido
     }
@@ -267,6 +278,12 @@ async function salvaEsito(
        )
        AND aggiornata_il IS NOT DISTINCT FROM $14::timestamptz
        AND ${ruolo}_stato_geo = $15
+       -- NCC_SCADENZA_SQL_ATOMIC_V294A648B96
+       AND (
+         $8 <> 'VALIDATO_AUTO'
+         OR $9 = 'OPENSTREETMAP_TERMINAL'
+         OR ($11::timestamptz IS NOT NULL AND $11::timestamptz > clock_timestamp())
+       )
        AND ${ruolo}_verificata_il
            IS NOT DISTINCT FROM $16::timestamptz`,
     [
@@ -957,7 +974,23 @@ export async function validaGeografiaPrenotazioniNcc(
               : indirizzoOriginale;
 
             const terminaleSalvato = row[ruolo + '_fonte_geo'] === 'OPENSTREETMAP_TERMINAL';
-            if (validaPersistita(row, ruolo) && (!soloCitta || latoVoloBds === terminaleSalvato)) {
+            // NCC_PRENOTAZIONI_RIUSO_SICURO_V294A646B
+            let persistitaUtilizzabile = validaPersistita(row, ruolo) && (!soloCitta || latoVoloBds === terminaleSalvato);
+            if (persistitaUtilizzabile && row[ruolo + '_stato_geo'] === 'VALIDATO_AUTO' && !terminaleSalvato) {
+              const dettaglio = row[ruolo + '_dettaglio_geo'] ?? {};
+              const verificaPersistita = await verificaRiusoAutomaticoNcc(pool, {
+                indirizzo,
+                lat: row[ruolo + '_lat'],
+                lon: row[ruolo + '_lon'],
+                stato: row[ruolo + '_stato_geo'],
+                fonte: row[ruolo + '_fonte_geo'],
+                geoScadeIl: row[ruolo + '_geo_scade_il'],
+                posizioneIndicativa: dettaglio.posizioneIndicativa === true
+              }, { guard });
+              guard.verifica();
+              persistitaUtilizzabile = verificaPersistita.valido === true;
+            }
+            if (persistitaUtilizzabile) {
               risultati.push({
                 id: String(row.id),
                 ruolo,
@@ -983,6 +1016,21 @@ export async function validaGeografiaPrenotazioniNcc(
 
             guard.verifica();
 
+            // NCC_PRENOTAZIONI_CACHE_SICURA_V294A646F
+            if (cache.has(chiave)) {
+              const precedente = cache.get(chiave);
+              if (precedente?.stato === 'VALIDATO_CATALOGO') cache.delete(chiave);
+              if (precedente?.valido === true && precedente.stato === 'VALIDATO_AUTO' && precedente.fonte !== 'OPENSTREETMAP_TERMINAL') {
+                const verificaCachePrenotazioni = await verificaRiusoCacheNcc(pool, indirizzo, precedente, { guard });
+                guard.verifica();
+                if (verificaCachePrenotazioni.valido !== true) {
+                  cache.delete(chiave);
+                } else {
+                  cache.set(chiave, { ...precedente, territorioCondiviso: verificaCachePrenotazioni.territorio });
+                }
+              }
+            }
+
             if (!cache.has(chiave)) {
               const candidati = row[ruolo + "_candidati_riuso"];
               const candidato = indirizzo === indirizzoOriginale && candidati?.length === 1 ? candidati[0] : null;
@@ -1004,7 +1052,8 @@ export async function validaGeografiaPrenotazioniNcc(
 
               guard.verifica();
 
-              cache.set(chiave, risultato);
+              // NCC_CACHE_PRENOTAZIONI_SCADENZA_V294A648B3
+              cache.set(chiave, assegnaScadenzaGeograficaNcc(risultato));
             }
 
             const r = cache.get(chiave);
@@ -1181,17 +1230,37 @@ export async function anteprimaGeografiaImportNcc(pool, operatore, body, dipende
         for (const ruolo of RUOLI) {
           const indirizzo = row[ruolo].trim();
           const chiave = JSON.stringify([ruolo, indirizzo]);
-          if (!cache.has(chiave) && performance.now() < scadenza) {
-            try {
-              cache.set(chiave, await guard.attendi(() => motore.validaPunto(indirizzo, ruolo)));
-            } catch (error) {
-              if (error?.message !== 'NCC_GEOGRAFIA_DEADLINE' || sessione.signal?.aborted) throw error;
-              cache.set(chiave, { stato: 'DA_ELABORARE', motivo: 'FINESTRA_OPERATIVA_TERMINATA' });
+          // NCC_V294_CF_DEADLINE
+          let risultato;
+          const sospeso = { stato: 'DA_ELABORARE', motivo: 'FINESTRA_OPERATIVA_TERMINATA' };
+          try {
+            if (sessione.signal?.aborted) guard.verifica();
+            if (performance.now() >= scadenza) {
+              risultato = sospeso;
+            } else {
+              guard.verifica();
+              if (cache.has(chiave)) {
+                const precedente = cache.get(chiave);
+              if (precedente?.stato === 'VALIDATO_CATALOGO') cache.delete(chiave);
+                if (precedente?.valido === true && precedente.stato === 'VALIDATO_AUTO' && precedente.fonte !== 'OPENSTREETMAP_TERMINAL') {
+                  const verifica = await verificaRiusoCacheNcc(pool, indirizzo, precedente, { guard });
+                  guard.verifica();
+                  if (verifica.valido !== true) cache.delete(chiave);
+                  else cache.set(chiave, { ...precedente, territorioCondiviso: verifica.territorio });
+                }
+              }
+              if (!cache.has(chiave) && performance.now() < scadenza) {
+                cache.set(chiave, assegnaScadenzaGeograficaNcc(await guard.attendi(() => motore.validaPunto(indirizzo, ruolo))));
+              }
+              guard.verifica();
+              risultato = performance.now() >= scadenza ? sospeso : cache.get(chiave) ?? sospeso;
             }
+          } catch (error) {
+            if (error?.message !== 'NCC_GEOGRAFIA_DEADLINE' || sessione.signal?.aborted) throw error;
+            risultato = sospeso;
+            cache.set(chiave, sospeso);
           }
-          const esito = normalizzaEsito(cache.get(chiave) ?? {
-            stato: 'DA_ELABORARE', motivo: 'FINESTRA_OPERATIVA_TERMINATA'
-          });
+          const esito = normalizzaEsito(risultato);
           risultati.push({ riga: row.riga, ruolo, stato: esito.stato, valido: esito.valido,
             lat: esito.lat, lon: esito.lon, fonte: esito.fonte, ...esito.dettaglio });
         }

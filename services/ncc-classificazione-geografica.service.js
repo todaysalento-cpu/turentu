@@ -39,6 +39,7 @@ export function classificaCandidatiNcc(
 
     if (
       territorio?.stato === 'FUORI_COMUNE' ||
+      territorio?.stato === 'CODICE_ISTAT_NON_COMPATIBILE' ||
       territorio?.stato === 'COORDINATE_NON_VALIDE'
     ) {
       esclusi.push({
@@ -59,6 +60,17 @@ export function classificaCandidatiNcc(
           'TERRITORIO_NON_VERIFICATO'
       });
 
+      continue;
+    }
+
+    // NCC_CLASSIFICAZIONE_LOCALITA_V294A452
+    const localita = candidato.localitaTerritoriale;
+    if (localita && localita.valido !== true) {
+      if (['LOCALITA_NON_COMPATIBILE', 'LOCALITA_PARZIALMENTE_COMPATIBILE'].includes(localita.stato)) {
+        esclusi.push({ ...candidato, punteggio: 0, motivoEsclusione: 'COORDINATE_FUORI_DALLA_LOCALITA_ATTESA' });
+      } else {
+        nonVerificabili.push({ ...candidato, punteggio: 0, motivoVerifica: 'PERIMETRO_LOCALITA_NON_VERIFICABILE' });
+      }
       continue;
     }
 

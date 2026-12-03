@@ -1,0 +1,25 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {statoPuntoGeograficoNcc} from '../services/ncc-geografia-stato.service.js';
+import {creaRiutilizzoGeograficoNcc} from '../services/ncc-geografia-riutilizzo.service.js';
+const db={query(){throw Error('DB_REALE_VIETATO')}};
+const guard={verifica(){},async attendi(fn){return fn()}};
+const expiry=new Date(Date.now()+3600000).toISOString();
+const base={operatore_id:2,origine:'Via Roma 1, Lecce',origine_stato_geo:'VALIDATO_CATALOGO',origine_lat:40.35,origine_lon:18.17,origine_verificata_il:expiry,origine_geo_scade_il:expiry,origine_punto_operativo_id:7,origine_fonte_geo:'GOOGLE_GEOCODING'};
+const punto={id:7,lat:40.35,lon:18.17,geo_scade_il:expiry,tipi_veicolo_ammessi:null};
+const ok={valido:true,punto};
+const stato=(row,r)=>statoPuntoGeograficoNcc(db,row,'origine',{guard,risolviCatalogo:async()=>r});
+let n=0;
+async function test(id,fn){await fn();n++;console.log('PASS '+id)}
+await test('G01 catalogo valido',async()=>assert.equal((await stato(base,ok)).utilizzabile,true));
+await test('G02 disattivato',async()=>assert.equal((await stato(base,{valido:false,stato:'PUNTO_NON_DISPONIBILE'})).utilizzabile,false));
+await test('G03 scaduto',async()=>assert.equal((await stato(base,{valido:true,punto:{...punto,geo_scade_il:'2000-01-01'}})).utilizzabile,false));
+await test('G04 spostato',async()=>assert.equal((await stato(base,{valido:true,punto:{...punto,lat:40.36}})).utilizzabile,false));
+await test('G05 ID diverso',async()=>assert.equal((await stato(base,{valido:true,punto:{...punto,id:8}})).utilizzabile,false));
+await test('G06 automatico indicativo',async()=>assert.equal((await stato({...base,origine_stato_geo:'VALIDATO_AUTO',origine_dettaglio_geo:{posizioneIndicativa:true}},ok)).utilizzabile,false));
+await test('G07 manuale coincidente',async()=>assert.equal((await stato({...base,origine_stato_geo:'VALIDATO_MANUALE'},ok)).utilizzabile,true));
+await test('G08 manuale spostato',async()=>assert.equal((await stato({...base,origine_stato_geo:'VALIDATO_MANUALE'},{valido:true,punto:{...punto,lat:40.36}})).statoEffettivo,'MANUALE_DA_RICONFERMARE'));
+await test('G09 terminale',async()=>assert.equal((await stato({...base,origine_stato_geo:'VALIDATO_AUTO',origine_fonte_geo:'OPENSTREETMAP_TERMINAL'},ok)).utilizzabile,false));
+await test('G10 catalogo non riutilizzato',async()=>{let calls=0;const m=creaRiutilizzoGeograficoNcc(db,{async validaPunto(){calls++;return calls===1?{stato:'VALIDATO_CATALOGO',valido:true}:{stato:'NON_TROVATO',valido:false}}},guard);const row={...base,origine_stato_geo:'DA_VERIFICARE'};assert.equal((await m.valida(row,'origine')).valido,true);assert.equal((await m.valida(row,'origine')).valido,false);assert.equal(calls,2)});
+await test('G11 patch cache',async()=>{const s=readFileSync(new URL('../services/ncc-geografia-prenotazioni.service.js',import.meta.url),'utf8');assert.equal(s.split('if (precedente?.stato === '+String.fromCharCode(39)+'VALIDATO_CATALOGO'+String.fromCharCode(39)+') cache.delete(chiave);').length-1,2)});
+console.log('RISULTATO: '+n+'/11');

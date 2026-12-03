@@ -1,3 +1,4 @@
+import { assegnaScadenzaGeograficaNcc } from './ncc-sicurezza-riuso.service.js';
 import { analizzaIndirizzoNcc } from './ncc-normalizzazione-indirizzi.service.js';
 import { normalizzaLocalita } from './ncc-locality-resolver.service.js';
 
@@ -101,14 +102,15 @@ export function creaGeocoderOsmNcc({
       }
       if (exact.size !== 1) return null;
       const [point] = exact.values();
-      const result = {
+      // NCC_CACHE_OSM_SCADENZA_V294A648B7
+      const result = assegnaScadenzaGeograficaNcc({
         stato: 'VALIDATO_AUTO',
         valido: true,
         fonte: 'OPENSTREETMAP',
         comuneAtteso: comune,
         normalizzato: analisi.normalizzato,
         ...point
-      };
+      });
       if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value);
       cache.set(cacheKey, { expires: Date.now() + CACHE_TTL_MS, result });
       stats.validati++;

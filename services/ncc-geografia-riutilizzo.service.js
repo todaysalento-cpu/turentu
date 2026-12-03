@@ -1,3 +1,5 @@
+import { assegnaScadenzaGeograficaNcc } from './ncc-sicurezza-riuso.service.js';
+import { verificaRiusoCacheNcc } from './ncc-sicurezza-riuso.service.js';
 
 import {
   statoPuntoGeograficoNcc
@@ -16,6 +18,8 @@ export function creaRiutilizzoGeograficoNcc(
 ) {
   const cache = new Map();
   const cacheCatalogo = new Map();
+  const inCorso = new Map();
+  let operatoreSessione;
 
   const stats = {
     riutilizzatiAuto: 0,
@@ -47,16 +51,7 @@ export function creaRiutilizzoGeograficoNcc(
       operatore
     ]);
 
-    if (cacheCatalogo.has(chiave)) {
-      stats.cacheHitCatalogo++;
-
-      const risultato = cacheCatalogo.get(chiave);
-
-      guard.verifica();
-
-      return risultato;
-    }
-
+    // NCC_V294_A65_CATALOGO_SEMPRE_AGGIORNATO
     stats.controlliCatalogo++;
 
     const risultato = await risolviCatalogoNcc(
@@ -80,6 +75,10 @@ export function creaRiutilizzoGeograficoNcc(
       throw new Error('Ruolo non valido');
     }
 
+    // NCC_V294_CF_OPERATORE
+    const operatore = row.operatore_id == null ? null : String(row.operatore_id);
+    if (operatoreSessione === undefined) operatoreSessione = operatore;
+    if (operatoreSessione !== operatore) throw new Error('NCC_OPERATORE_SESSIONE_NON_COMPATIBILE');
     const indirizzo = row[ruolo];
 
     const stato = row[ruolo + '_stato_geo'];
@@ -90,7 +89,8 @@ export function creaRiutilizzoGeograficoNcc(
         row,
         ruolo,
         {
-          risolviCatalogo: resolverCatalogo
+          risolviCatalogo: resolverCatalogo,
+          guard
         }
       )
     );
@@ -164,6 +164,7 @@ export function creaRiutilizzoGeograficoNcc(
         lon: row[ruolo + '_lon'],
 
         fonte: row[ruolo + '_fonte_geo'],
+        geoScadeIl: row[ruolo + '_geo_scade_il'] ?? null,
 
         placeId:
           row[ruolo + '_place_id'] ?? null,
@@ -223,10 +224,7 @@ export function creaRiutilizzoGeograficoNcc(
     // La cache riguarda esclusivamente le nuove
     // elaborazioni, non le coordinate persistite.
 
-    const chiave = JSON.stringify([
-      indirizzo,
-      ruolo
-    ]);
+    const chiave = JSON.stringify([operatore, indirizzo, ruolo]);
 
     // NCC_GEO_CACHE_SICURA_V2902D3C
     // Avvio del resolver sotto il controllo
@@ -234,30 +232,45 @@ export function creaRiutilizzoGeograficoNcc(
 
     guard.verifica();
 
-    if (cache.has(chiave)) {
-      stats.cacheHit++;
 
-      const risultato = cache.get(chiave);
-
+    // NCC_V294_CF_RIUSO_CONCORRENTE
+    while (true) {
       guard.verifica();
-
-      return risultato;
+      if (cache.has(chiave)) {
+        const risultato = cache.get(chiave);
+        if (risultato?.valido === true && risultato.stato === 'VALIDATO_AUTO' && risultato.fonte !== 'OPENSTREETMAP_TERMINAL') {
+          const verificaCache = await verificaRiusoCacheNcc(db, indirizzo, risultato, { guard });
+          guard.verifica();
+          if (cache.get(chiave) !== risultato) continue;
+          if (verificaCache.valido === true) {
+            stats.cacheHit++;
+            return { ...risultato, territorioCondiviso: verificaCache.territorio };
+          }
+          cache.delete(chiave);
+        } else {
+          stats.cacheHit++;
+          return risultato;
+        }
+      }
+      if (inCorso.has(chiave)) {
+        await guard.attendi(() => inCorso.get(chiave));
+        continue;
+      }
+      stats.nuoveElaborazioni++;
+      const promessa = guard.attendi(() => geografia.validaPunto(indirizzo, ruolo)).then(r => {
+        guard.verifica();
+        const esito = assegnaScadenzaGeograficaNcc(r);
+        // NCC_V294_A65_ESITI_CATALOGO_NON_MEMORIZZATI
+        if (esito?.stato !== 'VALIDATO_CATALOGO') cache.set(chiave, esito);
+        return esito;
+      });
+      inCorso.set(chiave, promessa);
+      try {
+        return await promessa;
+      } finally {
+        if (inCorso.get(chiave) === promessa) inCorso.delete(chiave);
+      }
     }
-
-    stats.nuoveElaborazioni++;
-
-    const risultato = await guard.attendi(
-      () => geografia.validaPunto(
-        indirizzo,
-        ruolo
-      )
-    );
-
-    guard.verifica();
-
-    cache.set(chiave, risultato);
-
-    return risultato;
   }
 
   return {

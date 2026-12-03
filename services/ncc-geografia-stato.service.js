@@ -1,3 +1,4 @@
+import { verificaRiusoAutomaticoNcc } from './ncc-sicurezza-riuso.service.js';
 
 import {
   risolviCatalogoNcc
@@ -132,6 +133,43 @@ export async function statoPuntoGeograficoNcc(
         row.operatore_id
       );
 
+
+      // NCC_V294_A66_VERIFICA_TERRITORIALE_OBBLIGATORIA
+
+
+        // NCC_STATO_RIUSO_SICURO_V294A645
+
+        if (stato === 'VALIDATO_AUTO') {
+          const dettaglio = leggi('dettaglio_geo') ?? {};
+
+          const verificaRiuso =
+            await verificaRiusoAutomaticoNcc(
+              db,
+              {
+                indirizzo: row[ruolo],
+                lat: leggi('lat'),
+                lon: leggi('lon'),
+                stato,
+                fonte: leggi('fonte_geo'),
+                geoScadeIl: leggi('geo_scade_il'),
+                posizioneIndicativa:
+                  dettaglio.posizioneIndicativa === true
+              },
+              {
+                guard: opzioni.guard ?? null,
+                adesso
+              }
+            );
+
+          if (verificaRiuso.valido !== true) {
+            return {
+              ...risultato('DA_VERIFICARE'),
+              motivo: verificaRiuso.motivo,
+              bloccoTerritoriale: true
+            };
+          }
+        }
+
       if (r?.stato === 'NON_TROVATO') {
         return {
           ...risultato('VALIDO', true),
@@ -139,6 +177,7 @@ export async function statoPuntoGeograficoNcc(
           puntoOperativoId: null
         };
       }
+
 
       const punto = r?.punto;
 

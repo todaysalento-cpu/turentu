@@ -1,4 +1,8 @@
 // NCC_GEO_INTEGRATION_V25
+import { verificaRiusoAutomaticoNcc } from './ncc-sicurezza-riuso.service.js';
+import { valutaSicurezzaIndirizzoNcc } from './ncc-sicurezza-indirizzo.service.js';
+import { risolviComuneNcc } from './ncc-risoluzione-comune.service.js';
+import { verificaTerritorioCondivisoNcc } from './ncc-verifica-territoriale-condivisa.service.js';
 import { creaGeografiaGuardNcc } from './ncc-geografia-guard.service.js';
 
 import { normalizzaAliasNcc, risolviCatalogoNcc } from './ncc-catalogo-luoghi.service.js';
@@ -66,11 +70,105 @@ export function creaValidazioneGeograficaNcc(db, opzioni = {}) {
    stats.catalogoDaVerificare++;
    return { stato: r.stato === 'AMBIGUO' ? 'AMBIGUO' : 'DA_VERIFICARE', valido: false, fonte: 'CATALOGO_TURENTU', originale: indirizzo, motivo: r.stato, luogo: r.luogo ?? null, candidati: r.candidati ?? r.punti ?? [] };
   }
-  if (riuso && Date.parse(riuso.geoScadeIl) > Date.now()) return riuso;
+
+  // NCC_RIUSO_AUTOMATICO_SICURO_V294A644
+  if (riuso?.valido === true) {
+   const verificaRiuso = await verificaRiusoAutomaticoNcc(
+    db,
+    {
+     indirizzo,
+     lat: riuso.lat,
+     lon: riuso.lon,
+     stato: riuso.stato,
+     fonte: riuso.fonte,
+     geoScadeIl: riuso.geoScadeIl,
+     comuneAtteso,
+     posizioneIndicativa: riuso.posizioneIndicativa
+    },
+    { guard }
+   );
+
+   guard.verifica();
+
+   if (verificaRiuso.valido === true) {
+    return {
+     ...riuso,
+     originale: indirizzo,
+     riutilizzato: true,
+     territorioCondiviso: verificaRiuso.territorio
+    };
+   }
+  }
+
 
   const risultatoOsm = await osm.validaPunto(indirizzo, comuneAtteso);
   guard.verifica();
-  if (risultatoOsm) return risultatoOsm;
+
+  // NCC_OSM_SICUREZZA_CONDIVISA_V294A635B
+  if (risultatoOsm?.valido === true) {
+   const territorio = await verificaTerritorioCondivisoNcc(
+    db,
+    {
+     indirizzo,
+     lat: risultatoOsm.lat,
+     lon: risultatoOsm.lon
+    },
+    { guard }
+   );
+
+   guard.verifica();
+
+   if (territorio.valido === true) {
+    const amministrazione = territorio.amministrazione;
+    const analisi = analizzaIndirizzoNcc(indirizzo);
+
+    const sicurezza = valutaSicurezzaIndirizzoNcc({
+     originale: indirizzo,
+     analisi,
+     amministrazione,
+     usaAmministrazione: true
+    });
+
+    const indirizzoSicuro =
+     !sicurezza.contieneAmbiguita &&
+     !sicurezza.strutturaDaConfermare &&
+     !amministrazione.componenti?.tipoIndirizzo &&
+     Boolean(amministrazione.civico);
+
+    if (indirizzoSicuro) {
+     let comuneCompatibile = !comuneAtteso;
+
+     if (comuneAtteso) {
+      try {
+       const esplicito = await guard.attendi(
+        () => risolviComuneNcc(db, comuneAtteso)
+       );
+
+       guard.verifica();
+
+       comuneCompatibile =
+        esplicito.valido === true &&
+        String(esplicito.codiceIstatComune) ===
+         String(territorio.codiceIstatComune);
+
+      } catch {
+       guard.verifica();
+       comuneCompatibile = false;
+      }
+     }
+
+     guard.verifica();
+
+     if (comuneCompatibile) {
+      return {
+       ...risultatoOsm,
+       territorioCondiviso: territorio
+      };
+     }
+    }
+   }
+  }
+
 
   stats.geocoder++;
   const risultato = await guard.attendi(

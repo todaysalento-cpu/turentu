@@ -257,6 +257,17 @@ export function creaRouterConducenti({
     }
   });
 
+  router.post(prenotazioniEsterne + '/:id/geografia/anteprima-google', route(req => {
+    const bookingId = String(req.params.id);
+    if (!/^[1-9]\d{0,18}$/.test(bookingId) || BigInt(bookingId) > 9223372036854775807n) {
+      throw Object.assign(new Error('Prenotazione non valida.'), { status: 400 });
+    }
+    const { ruolo, placeId, indirizzo } = req.body ?? {};
+    return confermaPuntoGoogleNcc(
+      pool, op(req), bookingId, { ruolo, placeId, indirizzo }, { soloAnteprima: true }
+    );
+  }));
+
   router.post(prenotazioniEsterne + '/:id/geografia/conferma-google', route(req => {
     const bookingId = String(req.params.id);
     if (!/^[1-9]\d{0,18}$/.test(bookingId) || BigInt(bookingId) > 9223372036854775807n) {

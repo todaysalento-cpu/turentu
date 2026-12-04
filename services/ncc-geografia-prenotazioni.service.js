@@ -365,6 +365,7 @@ function coincideNomePoiNcc(richiesto, google, comune, tipi) {
 }
 
 export async function confermaPuntoGoogleNcc(pool, operatore, id, body = {}, dipendenze = {}) {
+  const anteprima = dipendenze.soloAnteprima === true;
   const { ruolo, placeId, indirizzo, accettaPosizioneIndicativa, riusaPunto } = body;
   if (!RUOLI.includes(ruolo) || typeof placeId !== 'string' || !/^[A-Za-z0-9_-]{1,512}$/.test(placeId) ||
     placeId.startsWith('turentu_') || typeof indirizzo !== 'string' || !indirizzo.trim() || indirizzo.length > 250) {
@@ -383,7 +384,7 @@ export async function confermaPuntoGoogleNcc(pool, operatore, id, body = {}, dip
       );
       const row = rows[0];
       if (!row) throw errore(404, 'Prenotazione attiva e modificabile non trovata.');
-      if (row[ruolo] !== indirizzo) throw errore(409, 'L’indirizzo è cambiato. Riapri la prenotazione.');
+      if (!anteprima && row[ruolo] !== indirizzo) throw errore(409, 'L’indirizzo è cambiato. Riapri la prenotazione.');
       const giaCatalogo = row[ruolo + '_stato_geo'] === 'VALIDATO_CATALOGO';
       const rinnovo = giaCatalogo && riusaPunto === true && Boolean((await guard.attendi(() => pool.query(
         'SELECT 1 FROM public.catalogo_punti_operativi p JOIN public.catalogo_luoghi l ON l.id=p.luogo_id WHERE p.id=$1 AND l.operatore_id=$2 AND p.geo_scade_il <= now()',
@@ -513,6 +514,14 @@ export async function confermaPuntoGoogleNcc(pool, operatore, id, body = {}, dip
       }
 
 
+
+      if (anteprima) {
+        return {
+          idoneo: true,
+          precisione: posizioneIndicativa ? 'STRADA' : poiIdentificato ? 'POI' : 'CIVICO',
+          posizioneIndicativa
+        };
+      }
 
       if (
         posizioneIndicativa &&

@@ -65,12 +65,16 @@ export function creaAutorizzazioneGeografiaNcc({
       budgetNamespace: geocodingNamespace
     });
 
+  const limitiPlaces = String(operatoreId) === '2' && limits === NCC_GEOGRAFIA_BUDGET_LIMITS
+    ? { ...limits.PLACES, elementiOperatore: 300 }
+    : limits.PLACES;
+
   const places =
     creaAutorizzazioneRoutingNcc({
 
       ...comune,
 
-      limits: estendiTest(limits.PLACES),
+      limits: estendiTest(limitiPlaces),
 
       budgetNamespace: placesNamespace
     });

@@ -60,7 +60,7 @@ export function creaAutorizzazioneGeografiaNcc({
 
       ...comune,
 
-      limits: estendiTest(limitiGeocoding),
+      limits: String(operatoreId) === '2' && limits === NCC_GEOGRAFIA_BUDGET_LIMITS ? { elementiSimulazione: 10000, elementiOperatore: 10000, elementiGlobali: 10000 } : estendiTest(limitiGeocoding),
 
       budgetNamespace: geocodingNamespace
     });
@@ -74,7 +74,7 @@ export function creaAutorizzazioneGeografiaNcc({
 
       ...comune,
 
-      limits: estendiTest(limitiPlaces),
+      limits: String(operatoreId) === '2' && limits === NCC_GEOGRAFIA_BUDGET_LIMITS ? { elementiSimulazione: 2000, elementiOperatore: 2000, elementiGlobali: 2000 } : estendiTest(limitiPlaces),
 
       budgetNamespace: placesNamespace
     });

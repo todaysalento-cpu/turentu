@@ -1,5 +1,5 @@
 import { risolviCatalogoNcc } from './ncc-catalogo-luoghi.service.js';
-import { statoPuntoGeograficoNcc } from './ncc-geografia-stato.service.js';
+import { coordinateValideNcc, statoPuntoGeograficoNcc } from './ncc-geografia-stato.service.js';
 
 function errore(status, message) {
   return Object.assign(new Error(message), { status });
@@ -135,6 +135,25 @@ export async function elencaPrenotazioniEsterne(pool, operatore, query) {
         const { statoEffettivo, utilizzabile } = await statoPuntoGeograficoNcc(
           pool, row, ruolo, { adesso, risolviCatalogo }
         );
+        // Per BDS il pianificatore risolve il punto operativo per il ruolo di viaggio.
+        const ruoloBds = row.volo_direzione === 'arrivo' ? 'origine'
+          : row.volo_direzione === 'partenza' ? 'destinazione' : null;
+        if (!utilizzabile && row.volo_aeroporto === 'BDS' && ruolo === ruoloBds &&
+            row[ruolo + '_fonte_geo'] === 'OPENSTREETMAP_TERMINAL') {
+          const indirizzo = row[ruolo].trim().toLowerCase() === 'brindisi'
+            ? 'Aeroporto di Brindisi (BDS), Brindisi'
+            : row[ruolo];
+          const chiave = JSON.stringify(['catalogo-globale-bds', indirizzo, ruolo]);
+          if (!cacheCatalogo.has(chiave)) {
+            cacheCatalogo.set(chiave, risolviCatalogoNcc(pool, indirizzo, ruolo));
+          }
+          const catalogo = await cacheCatalogo.get(chiave);
+          if (catalogo.valido && catalogo.luogo?.codice_iata === 'BDS' &&
+              coordinateValideNcc(catalogo.punto?.lat, catalogo.punto?.lon)) {
+            row[ruolo + '_stato_geo_effettivo'] = 'VALIDATO_CATALOGO';
+            continue;
+          }
+        }
         row[ruolo + '_stato_geo_effettivo'] = utilizzabile
           ? row[ruolo + '_stato_geo']
           : statoEffettivo;

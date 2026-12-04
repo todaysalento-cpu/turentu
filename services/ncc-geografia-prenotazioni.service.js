@@ -429,39 +429,43 @@ export async function confermaPuntoGoogleNcc(pool, operatore, id, body = {}, dip
       }
       const localitaGoogle = componente('locality')?.longText;
       const comuneAmministrativoGoogle = componente('administrative_area_level_3')?.longText;
+      const comuneGoogle = comuneAmministrativoGoogle ?? localitaGoogle;
+      const etichettaGoogle = luogo.displayName?.text?.trim();
+      const nomeGoogle = normalizzaLocalita(etichettaGoogle);
+      const tipoPoi = !luogo.types?.includes('route') &&
+        luogo.types?.some(tipo =>
+          ['establishment', 'point_of_interest', 'lodging', 'plaza', 'town_square', 'park'].includes(tipo)
+        );
       let frazioneGoogle = null;
       if (usaIndirizzoGoogle) {
         const via = componente('route')?.longText;
         const civico = componente('street_number')?.longText;
-        if (!via || !civico || !comuneAmministrativoGoogle || !['street_address', 'premise', 'subpremise'].some(tipo => luogo.types?.includes(tipo))) {
-          throw errore(400, 'Scegli un indirizzo Google con via, civico e comune verificabili.');
+        if (tipoPoi && nomeGoogle && comuneGoogle) {
+          const comuneImportato = analizzaIndirizzoNcc(indirizzo).comune?.replace(/\s+[A-Z]{2}$/, '').trim();
+          if (comuneImportato && ![comuneGoogle, localitaGoogle].some(nome =>
+            normalizzaLocalita(nome) === normalizzaLocalita(comuneImportato)
+          )) {
+            throw errore(400, 'La struttura proposta è in un comune diverso da quello della prenotazione.');
+          }
+          indirizzo = `${etichettaGoogle.replace(/,/g, ' ')}, ${comuneGoogle}`;
+        } else {
+          if (!via || !civico || !comuneAmministrativoGoogle || !['street_address', 'premise', 'subpremise'].some(tipo => luogo.types?.includes(tipo))) {
+            throw errore(400, 'Scegli una struttura identificabile o un indirizzo Google con via, civico e comune verificabili.');
+          }
+          indirizzo = `${via} ${civico}, ${comuneAmministrativoGoogle}`;
         }
-        indirizzo = `${via} ${civico}, ${comuneAmministrativoGoogle}`;
         if (indirizzo.length > 250) throw errore(400, 'L’indirizzo Google è troppo lungo.');
-        if (localitaGoogle && normalizzaLocalita(localitaGoogle) !== normalizzaLocalita(comuneAmministrativoGoogle)) {
+        if (localitaGoogle && normalizzaLocalita(localitaGoogle) !== normalizzaLocalita(comuneGoogle)) {
           frazioneGoogle = localitaGoogle;
         }
       }
       const analisi = analizzaIndirizzoNcc(indirizzo);
-      const comuneGoogle = componente('administrative_area_level_3')?.longText ?? componente('locality')?.longText;
       const comuneAtteso = (analisi.comune ?? comuneGoogle ?? '').replace(/\s+[A-Z]{2}$/, '');
-      const nomeGoogle = normalizzaLocalita(luogo.displayName?.text);
       const nomeRichiesto = normalizzaLocalita(indirizzo.split(',')[0]);
       // NCC_PRECISIONE_STRADA_V2
       const poiIdentificato = Boolean(
-        nomeGoogle &&
-        coincideNomePoiNcc(nomeRichiesto, nomeGoogle, comuneAtteso, luogo.types) &&
-        !luogo.types?.includes('route') &&
-        luogo.types?.some(tipo =>
-          [
-            'establishment',
-            'point_of_interest',
-            'lodging',
-            'plaza',
-            'town_square',
-            'park'
-          ].includes(tipo)
-        )
+        nomeGoogle && tipoPoi &&
+        coincideNomePoiNcc(nomeRichiesto, nomeGoogle, comuneAtteso, luogo.types)
       );
       // NCC_PRECISIONE_STRADA_V1
       const stradaRichiesta = analisi.civico

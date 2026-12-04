@@ -15,7 +15,7 @@ export const NCC_GEOGRAFIA_BUDGET_LIMITS =
     PLACES: Object.freeze({
       elementiSimulazione: 20,
       elementiOperatore: 100,
-      elementiGlobali: 600
+      elementiGlobali: 1000
     })
   });
 
@@ -66,7 +66,7 @@ export function creaAutorizzazioneGeografiaNcc({
     });
 
   const limitiPlaces = String(operatoreId) === '2' && limits === NCC_GEOGRAFIA_BUDGET_LIMITS
-    ? { ...limits.PLACES, elementiOperatore: 300 }
+    ? { ...limits.PLACES, elementiOperatore: 1000 }
     : limits.PLACES;
 
   const places =

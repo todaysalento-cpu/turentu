@@ -1,3 +1,6 @@
+import { risolviCatalogoNcc } from './ncc-catalogo-luoghi.service.js';
+import { statoPuntoGeograficoNcc } from './ncc-geografia-stato.service.js';
+
 function errore(status, message) {
   return Object.assign(new Error(message), { status });
 }
@@ -115,7 +118,30 @@ export async function elencaPrenotazioniEsterne(pool, operatore, query) {
      ORDER BY prelievo_il, id LIMIT 101 OFFSET $5`,
     [operatore, dal, al, volo, offset]
   );
-  return { prenotazioni: rows.slice(0, 100), prossimoOffset: rows.length > 100 ? offset + 100 : null };
+  const prenotazioni = rows.slice(0, 100);
+  if (query.statiEffettivi === '1') {
+    const adesso = Date.now();
+    const cacheCatalogo = new Map();
+    const risolviCatalogo = (db, indirizzo, ruolo) => {
+      const chiave = JSON.stringify([indirizzo, ruolo]);
+      if (!cacheCatalogo.has(chiave)) {
+        cacheCatalogo.set(chiave, risolviCatalogoNcc(db, indirizzo, ruolo, operatore));
+      }
+      return cacheCatalogo.get(chiave);
+    };
+    for (const row of prenotazioni) {
+      if (row.annullata_il) continue;
+      for (const ruolo of ['origine', 'destinazione']) {
+        const { statoEffettivo, utilizzabile } = await statoPuntoGeograficoNcc(
+          pool, row, ruolo, { adesso, risolviCatalogo }
+        );
+        row[ruolo + '_stato_geo_effettivo'] = utilizzabile
+          ? row[ruolo + '_stato_geo']
+          : statoEffettivo;
+      }
+    }
+  }
+  return { prenotazioni, prossimoOffset: rows.length > 100 ? offset + 100 : null };
 }
 
 export async function creaPrenotazioneEsterna(pool, operatore, body, importHash = null) {

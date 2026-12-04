@@ -257,16 +257,22 @@ export function creaRouterConducenti({
     }
   });
 
-  router.post(prenotazioniEsterne + '/:id/geografia/anteprima-google', route(req => {
+  const verificaIndirizzoGoogle = (req, soloAnteprima) => {
     const bookingId = String(req.params.id);
     if (!/^[1-9]\d{0,18}$/.test(bookingId) || BigInt(bookingId) > 9223372036854775807n) {
       throw Object.assign(new Error('Prenotazione non valida.'), { status: 400 });
     }
-    const { ruolo, placeId, indirizzo } = req.body ?? {};
+    const { ruolo, placeId, indirizzo, usaIndirizzoGoogle } = req.body ?? {};
     return confermaPuntoGoogleNcc(
-      pool, op(req), bookingId, { ruolo, placeId, indirizzo }, { soloAnteprima: true }
+      pool, op(req), bookingId, { ruolo, placeId, indirizzo },
+      { soloAnteprima, usaIndirizzoGoogle: !soloAnteprima || usaIndirizzoGoogle === true }
     );
-  }));
+  };
+
+  router.post(prenotazioniEsterne + '/:id/geografia/anteprima-google',
+    route(req => verificaIndirizzoGoogle(req, true)));
+  router.post(prenotazioniEsterne + '/:id/geografia/usa-indirizzo-google',
+    route(req => verificaIndirizzoGoogle(req, false)));
 
   router.post(prenotazioniEsterne + '/:id/geografia/conferma-google', route(req => {
     const bookingId = String(req.params.id);

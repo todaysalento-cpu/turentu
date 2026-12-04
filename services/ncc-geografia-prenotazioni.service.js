@@ -208,7 +208,8 @@ async function salvaEsito(
   ruolo,
   esito,
   guard,
-  puntoDaRiutilizzare = null
+  puntoDaRiutilizzare = null,
+  nuovoIndirizzo = null
 ) {
   if (!RUOLI.includes(ruolo)) {
     throw errore(400, 'Ruolo non valido');
@@ -246,6 +247,25 @@ async function salvaEsito(
     );
 
     guard.verifica();
+
+    if (nuovoIndirizzo !== null && nuovoIndirizzo !== row[ruolo]) {
+      const { rows } = await client.query(
+        `UPDATE ${TABELLA}
+         SET ${ruolo} = $4, aggiornata_il = now()
+         WHERE operatore_id = $1 AND id = $2 AND ${ruolo} = $3
+           AND annullata_il IS NULL
+           AND aggiornata_il IS NOT DISTINCT FROM $5::timestamptz
+           AND ${ruolo}_stato_geo = $6
+           AND ${ruolo}_verificata_il IS NOT DISTINCT FROM $7::timestamptz
+         RETURNING *, aggiornata_il::text AS revisione_geo,
+           ${ruolo}_verificata_il::text AS ${ruolo}_revisione_geo`,
+        [operatore, row.id, row[ruolo], nuovoIndirizzo, row.revisione_geo,
+          row[ruolo + '_stato_geo'], row[ruolo + '_revisione_geo']]
+      );
+      if (!rows[0]) throw errore(409, 'La prenotazione è cambiata. Riaprila e riprova.');
+      row = rows[0];
+      guard.verifica();
+    }
 
     const { rowCount } = await client.query(
     `UPDATE ${TABELLA}
@@ -309,6 +329,10 @@ async function salvaEsito(
 
     guard.verifica();
 
+    if (rowCount !== 1 && nuovoIndirizzo !== null) {
+      throw errore(409, 'La prenotazione è cambiata. Riaprila e riprova.');
+    }
+
     if (rowCount === 1 && puntoDaRiutilizzare) {
       await salvaPuntoCatalogoOperatoreNcc(client, puntoDaRiutilizzare);
       guard.verifica();
@@ -366,7 +390,9 @@ function coincideNomePoiNcc(richiesto, google, comune, tipi) {
 
 export async function confermaPuntoGoogleNcc(pool, operatore, id, body = {}, dipendenze = {}) {
   const anteprima = dipendenze.soloAnteprima === true;
-  const { ruolo, placeId, indirizzo, accettaPosizioneIndicativa, riusaPunto } = body;
+  const usaIndirizzoGoogle = dipendenze.usaIndirizzoGoogle === true;
+  const { ruolo, placeId, accettaPosizioneIndicativa, riusaPunto } = body;
+  let { indirizzo } = body;
   if (!RUOLI.includes(ruolo) || typeof placeId !== 'string' || !/^[A-Za-z0-9_-]{1,512}$/.test(placeId) ||
     placeId.startsWith('turentu_') || typeof indirizzo !== 'string' || !indirizzo.trim() || indirizzo.length > 250) {
     throw errore(400, 'Seleziona un indirizzo Google valido.');
@@ -400,6 +426,21 @@ export async function confermaPuntoGoogleNcc(pool, operatore, id, body = {}, dip
       if (typeof luogo?.id !== 'string' || !/^[A-Za-z0-9_-]{1,512}$/.test(luogo.id) || !coordinateValide(lat, lon) || componente('country')?.shortText !== 'IT' ||
         luogo.types?.includes('airport')) {
         throw errore(400, 'La selezione Google non identifica un punto utilizzabile.');
+      }
+      const localitaGoogle = componente('locality')?.longText;
+      const comuneAmministrativoGoogle = componente('administrative_area_level_3')?.longText;
+      let frazioneGoogle = null;
+      if (usaIndirizzoGoogle) {
+        const via = componente('route')?.longText;
+        const civico = componente('street_number')?.longText;
+        if (!via || !civico || !comuneAmministrativoGoogle || !['street_address', 'premise', 'subpremise'].some(tipo => luogo.types?.includes(tipo))) {
+          throw errore(400, 'Scegli un indirizzo Google con via, civico e comune verificabili.');
+        }
+        indirizzo = `${via} ${civico}, ${comuneAmministrativoGoogle}`;
+        if (indirizzo.length > 250) throw errore(400, 'L’indirizzo Google è troppo lungo.');
+        if (localitaGoogle && normalizzaLocalita(localitaGoogle) !== normalizzaLocalita(comuneAmministrativoGoogle)) {
+          frazioneGoogle = localitaGoogle;
+        }
       }
       const analisi = analizzaIndirizzoNcc(indirizzo);
       const comuneGoogle = componente('administrative_area_level_3')?.longText ?? componente('locality')?.longText;
@@ -519,7 +560,8 @@ export async function confermaPuntoGoogleNcc(pool, operatore, id, body = {}, dip
         return {
           idoneo: true,
           precisione: posizioneIndicativa ? 'STRADA' : poiIdentificato ? 'POI' : 'CIVICO',
-          posizioneIndicativa
+          posizioneIndicativa,
+          ...(usaIndirizzoGoogle && { indirizzo, localita: frazioneGoogle })
         };
       }
 
@@ -563,6 +605,7 @@ export async function confermaPuntoGoogleNcc(pool, operatore, id, body = {}, dip
           puntoPrelievo: null
         } : null
       };
+      if (frazioneGoogle) esito.dettaglio.localitaGoogle = frazioneGoogle;
       if (riusaPunto === true && !poiIdentificato) {
         throw errore(400, 'Il riuso è disponibile per un luogo identificato per nome.');
       }
@@ -570,7 +613,7 @@ export async function confermaPuntoGoogleNcc(pool, operatore, id, body = {}, dip
         operatore, indirizzo, comune: comuneAtteso, ruolo, lat, lon,
         placeId: luogo.id, fonte: esito.fonte, scadenza: esito.scadenza, rinnovo
       } : null;
-      if (!(await salvaEsito(pool, operatore, row, ruolo, esito, guard, puntoDaRiutilizzare))) {
+      if (!(await salvaEsito(pool, operatore, row, ruolo, esito, guard, puntoDaRiutilizzare, usaIndirizzoGoogle ? indirizzo : null))) {
         throw errore(409, 'La prenotazione è cambiata. Riaprila e riprova.');
       }
       return {
@@ -579,6 +622,7 @@ export async function confermaPuntoGoogleNcc(pool, operatore, id, body = {}, dip
         stato: esito.stato,
         normalizzato: esito.normalizzato,
         precisione: esito.dettaglio.precisione,
+        ...(usaIndirizzoGoogle && { indirizzo }),
         posizioneIndicativa,
         avviso: motivoPrecisione,
         puntoRiutilizzabileSalvato: Boolean(puntoDaRiutilizzare),

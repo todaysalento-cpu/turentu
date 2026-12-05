@@ -401,6 +401,45 @@ router.get('/:id/copertina.png', async (req, res) => {
   }
 });
 
+/** Public catalog for event pages and sitemaps. Paginate by stable event ID. */
+router.get('/sitemap', async (req, res) => {
+  const { after = '0' } = req.query;
+  if (typeof after !== 'string' || !/^(?:0|[1-9]\d{0,18})$/.test(after)
+    || BigInt(after) > 9223372036854775807n) {
+    return res.status(400).json({ success: false, error: 'Cursore non valido' });
+  }
+
+  const pageSize = 250;
+  try {
+    const { rows } = await pool.query(`
+      SELECT id::text AS id, titolo, citta, luogo_nome, data_inizio, data_fine
+      FROM public.eventi
+      WHERE id > $1::bigint
+        AND stato = 'approvato'
+        AND COALESCE(data_fine, data_inizio) > NOW()
+        AND data_inizio IS NOT NULL
+        AND btrim(titolo) <> '' AND btrim(citta) <> '' AND btrim(luogo_nome) <> ''
+        AND lat BETWEEN -90 AND 90 AND lng BETWEEN -180 AND 180
+        AND (6371 * acos(LEAST(1, GREATEST(-1,
+          cos(radians(40.35)) * cos(radians(lat)) * cos(radians(lng) - radians(18.17))
+          + sin(radians(40.35)) * sin(radians(lat))
+        )))) <= 75
+      ORDER BY id
+      LIMIT $2
+    `, [after, pageSize + 1]);
+
+    const data = rows.slice(0, pageSize);
+    return res.json({
+      success: true,
+      data,
+      nextCursor: rows.length > pageSize ? data[data.length - 1].id : null,
+    });
+  } catch (error) {
+    console.error('[API GET /eventi/sitemap]', error.message);
+    return res.status(500).json({ success: false, error: 'Catalogo eventi non disponibile' });
+  }
+});
+
 router.get('/:id', async (req, res) => {
   const { id } = req.params;
   if (!/^[1-9]\d{0,18}$/.test(id) || (id.length === 19 && id > "9223372036854775807")) {

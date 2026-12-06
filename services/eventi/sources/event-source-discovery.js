@@ -40,20 +40,49 @@ function cover(value, page) {
     return null;
 }
 
-function samplePage(html, page, fallbackTitle) {
+function htmlEvents($, page, limit) {
+    const events = [];
+    const scope = $('main, [role="main"]').length ? $('main, [role="main"]') : $('body');
+    for (const node of scope.find('time[datetime]').toArray().slice(0,200)) {
+        const date = $(node).attr('datetime')?.trim();
+        if (!/^\d{4}-\d{2}-\d{2}(?:$|T)/u.test(date ?? '') || !Number.isFinite(Date.parse(date))) continue;
+        const card = $(node).closest('article, li, [class*="event-card"], [class*="event-item"]');
+        if (!card.length) continue;
+        const heading = card.find('h2,h3,h4').first();
+        const link = heading.closest('a[href]').add(heading.find('a[href]')).first();
+        const fallbackLink = card.find('a[href]').toArray().find(item => {
+            const url = publicUrl($(item).attr('href'), page);
+            return url && detailPath.test(url.pathname);
+        });
+        const url = publicUrl(link.attr('href') ?? $(fallbackLink).attr('href'), page);
+        const title = (heading.text().trim() || $(fallbackLink).text().trim()).slice(0,180);
+        if (!title || !url || url.hostname !== page.hostname || url.href === page.href) continue;
+        const image = card.find('img').first();
+        events.push({
+            titolo:title, data:date.slice(0,40), url:url.href,
+            comune:card.find('[itemprop~="addressLocality"], .event-city').first().text().trim().slice(0,100),
+            sede:card.find('[itemprop~="location"], .event-location, .event-venue').first().text().trim().slice(0,100),
+            immagine:cover(image.attr('data-src') ?? image.attr('src'),page), strutturato:false
+        });
+        if (events.length === limit) break;
+    }
+    return events;
+}
+
+function samplePage(html, page, fallbackTitle, limit) {
     const $ = load(html);
     if (teatroRomaHost(page.hostname)) {
         const cartellone = leggiCartelloneTeatroRoma($,page,cover);
         if (cartellone.length) return cartellone;
     }
     const records = [];
-    for (const script of $('script[type="application/ld+json"]').toArray().slice(0, 20)) {
+    for (const script of $('script[type="application/ld+json"], script#__NEXT_DATA__[type="application/json"]').toArray().slice(0, 20)) {
         try { collectEvents(JSON.parse($(script).text()), records); }
         catch { /* Il documento può contenere JSON-LD non valido. */ }
     }
     const summary = normalize($('h1').first().text() || fallbackTitle);
     const openGraph = $('meta[property="og:image"]').first().attr('content');
-    const events = records.slice(0, 12).flatMap(record => {
+    const events = records.slice(0, limit).flatMap(record => {
         if (typeof record.name !== 'string' || !record.name.trim() ||
             typeof record.startDate !== 'string' || !Number.isFinite(Date.parse(record.startDate))) return [];
         const venue = [record.location].flat().find(location => location && typeof location === 'object');
@@ -93,9 +122,11 @@ function samplePage(html, page, fallbackTitle) {
             url: url?.hostname === page.hostname ? url.href : page.href,
             immagine: cover(field(scope, 'image'), page), strutturato: true
         });
-        if (events.length === 12) break;
+        if (events.length === limit) break;
     }
     if (events.length) return events;
+    const cards = htmlEvents($, page, limit);
+    if (cards.length) return cards;
     const title = $('h1').first().text().trim();
     const date = $('main time[datetime], article time[datetime]').first().attr('datetime');
     const detail = detailPath.test(page.pathname);
@@ -126,7 +157,7 @@ function relevance(keywords, values) {
 }
 
 function evaluate(events, pages, keywords, limite=10) {
-    const today = new Date().toISOString().slice(0,10);
+    const today = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Rome'}).format(new Date());
     const ranked = [...events.values()].map(event => {
         const date = new Date(event.data);
         const month = new Intl.DateTimeFormat('it-IT',{month:'long',timeZone:'Europe/Rome'}).format(date);
@@ -145,41 +176,61 @@ function evaluate(events, pages, keywords, limite=10) {
         analizzate: sample.length,
         immagini, completi, strutturati, pertinenti, pagine: pages,
         punteggio: sample.length
-            ? Math.round((40 * immagini + 25 * completi + 20 * pertinenti + 15 * strutturati) / sample.length)
+            ? Math.round((10 * immagini + 30 * completi + 40 * pertinenti + 20 * strutturati) / sample.length)
             : null
     };
 }
 
-async function sampleSource(reader, queue, keywords) {
+async function sampleSource(reader, queue, keywords, {maxPages=3, limit=12}={}) {
     const sample = new Map();
+    const byPage = new Map();
     const pages = [];
     const seen = new Set(queue.map(([url]) => url));
     for (const [url, title] of queue) {
         try {
             const html = await reader.readPage(url);
             const page = new URL(url);
-            const events = samplePage(html, page, title);
+            const events = samplePage(html, page, title, limit);
             for (const event of events) {
                 const identity = normalize(event.titolo) + '|' + event.data + '|' + normalize(event.comune || event.sede);
-                if (!sample.has(identity) || !sample.get(identity).immagine) sample.set(identity, event);
+                const pageIdentity = JSON.stringify([event.url,normalize(event.titolo),event.data]);
+                const key = byPage.get(pageIdentity) ?? identity;
+                byPage.set(pageIdentity,key);
+                const previous = sample.get(key);
+                const completeness = item => Number(Boolean(item.comune)) + Number(Boolean(item.sede));
+                if (!previous || completeness(event) > completeness(previous)) {
+                    sample.set(key,{...event,immagine:event.immagine ?? previous?.immagine ?? null});
+                } else if (!previous.immagine && event.immagine) {
+                    sample.set(key,{...previous,immagine:event.immagine});
+                }
             }
-            if (queue.length < 3) {
+            if (queue.length < maxPages) {
                 const $ = load(html);
                 const eventLinks = $('main a[href], article a[href], [role="main"] a[href]').toArray();
+                const next = publicUrl($('[rel~="next"][href]').first().attr('href'),page);
+                if (maxPages > 3 && next?.hostname === page.hostname && !seen.has(next.href)) {
+                    seen.add(next.href);
+                    queue.push([next.href,'']);
+                }
                 const links = [...events.map(event => [event.url, event.titolo]),
                     ...eventLinks.slice(0, 150).map(node => [$(node).attr('href'), $(node).text()])];
                 links.sort((a,b) => relevance(keywords,b)-relevance(keywords,a));
                 for (const [href, label] of links) {
+                    if (queue.length >= maxPages) break;
                     const detail = publicUrl(href, page);
                     if (!detail || detail.hostname !== page.hostname || seen.has(detail.href) ||
                         (!detailPath.test(detail.pathname) &&
                          (!keywords.length || label.trim().length < 8 || relevance(keywords,[label,detail.pathname]) < 0.6))) continue;
                     seen.add(detail.href);
                     queue.push([detail.href, label.trim().slice(0, 180)]);
-                    if (queue.length === 3) break;
+                    if (queue.length === maxPages) break;
                 }
             }
-            pages.push({ url, leggibile: true });
+            const $ = load(html);
+            const dinamica = !events.length && Boolean(
+                $('#__next, #__nuxt, #root, [ng-version]').length &&
+                !$('main article, main time').length && $('script[src]').length);
+            pages.push({ url, leggibile:true, eventi:events.length, dinamica });
         } catch {
             pages.push({ url, leggibile: false });
         }
@@ -187,14 +238,14 @@ async function sampleSource(reader, queue, keywords) {
     return {sample,pages};
 }
 
-export async function leggiFonteWebSalvata(dominio, urls, {network=createEventImageNetwork}={}) {
+export async function estraiEventiFonteWeb(dominio, urls, {network=createEventImageNetwork}={}) {
     const indirizzi = teatroRomaHost(dominio) ? [...new Set([teatroRomaCalendario,...urls])] : urls;
     const pages = indirizzi.slice(0,3).map(url => publicUrl(url))
         .filter(page => page && normalizeHost(page.hostname)===normalizeHost(dominio));
     const reader = network({domains:new Set(pages.map(page => page.hostname)),maxPageCrawlDelay:8});
-    const {sample,pages:esiti} = await sampleSource(reader,pages.map(page => [page.href,'']),[]);
+    const {sample,pages:esiti} = await sampleSource(reader,pages.map(page => [page.href,'']),[],{maxPages:8,limit:100});
     if (!esiti.some(pagina => pagina.leggibile)) throw new Error('FONTE_WEB_NON_LEGGIBILE');
-    return evaluate(sample,esiti,[],teatroRomaHost(dominio)?20:10).schede;
+    return evaluate(sample,esiti,[],100);
 }
 
 async function searchBrave(query, key, fetchWeb) {

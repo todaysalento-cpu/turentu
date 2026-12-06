@@ -1,0 +1,45 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {estraiEventiFonteWeb} from '../services/eventi/sources/event-source-discovery.js';
+
+const base = 'https://calendario.example';
+const card = (date, slug, title) =>
+    `<article><h2><a href="/eventi/${slug}">${title}</a></h2>
+      <time datetime="${date}"></time><span class="event-city">Lecce</span></article>`;
+const fixture = pages => () => ({
+    readPage:async url => {
+        if (!Object.hasOwn(pages,url)) throw new Error('HTTP 404');
+        return pages[url];
+    }
+});
+
+test('estrae schede HTML e paginazione preservando date e dettagli',async()=>{
+    const result = await estraiEventiFonteWeb('calendario.example',[base+'/eventi'],{
+        network:fixture({
+            [base+'/eventi']:`<link rel="next" href="/eventi?page=2"><main>
+                ${card('2032-05-01T22:00','tour','Tour')}${card('2032-05-02T22:00','tour','Tour')}</main>`,
+            [base+'/eventi?page=2']:`<main>${card('2032-06-02','festival','Festival')}</main>`,
+            [base+'/eventi/tour']:`<script type="application/ld+json">
+                {"@type":"MusicEvent","name":"Tour","startDate":"2032-05-01T22:00",
+                "location":{"name":"Teatro","address":{"addressLocality":"Lecce"}},
+                "image":"/locandina.jpg"}</script>`
+        })
+    });
+    assert.equal(result.schede.length,3);
+    const first = result.schede.find(evento=>evento.data==='2032-05-01T22:00');
+    assert.equal(first.sede,'Teatro');
+    assert.equal(first.immagine,base+'/locandina.jpg');
+    assert.equal(result.schede.filter(evento=>evento.titolo==='Tour').length,2);
+});
+
+test('distingue una pagina dinamica leggibile da una fonte irraggiungibile',async()=>{
+    const url = base+'/eventi';
+    const result = await estraiEventiFonteWeb('calendario.example',[url],{
+        network:fixture({[url]:'<div id="root"></div><script src="/app.js"></script>'})
+    });
+    assert.equal(result.schede.length,0);
+    assert.equal(result.pagine[0].dinamica,true);
+    await assert.rejects(estraiEventiFonteWeb('calendario.example',[url],{
+        network:fixture({})
+    }),{message:'FONTE_WEB_NON_LEGGIBILE'});
+});

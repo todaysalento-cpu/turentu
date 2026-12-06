@@ -1,8 +1,9 @@
 import {createHash,createHmac} from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import {JWT_SECRET} from '../../config/security.js';
+import {giornoItaliano} from '../../services/eventi/sources/event-preview.js';
 import {preparaEventoDiscovery} from '../../services/eventi/sources/event-discovery-import.js';
-import {discoverEventSources,leggiFonteWebSalvata} from '../../services/eventi/sources/event-source-discovery.js';
+import {discoverEventSources,estraiEventiFonteWeb} from '../../services/eventi/sources/event-source-discovery.js';
 import {pool} from '../../db/db.js';
 import {candidatoImportabile,importaEventiFonte} from '../../services/eventi/event-tacco-di-bacco-import.service.js';
 import { registraGestioneEventi } from './event-catalog.routes.js';
@@ -23,16 +24,21 @@ async function anteprimaFonte(fonte) {
         'SELECT pagine_anteprima_eventi FROM public.event_image_sources WHERE dominio=$1',[dominio]
     );
     if(!riga?.pagine_anteprima_eventi?.length) return null;
-    const schede=await leggiFonteWebSalvata(dominio,riga.pagine_anteprima_eventi);
+    const {schede,pagine}=await estraiEventiFonteWeb(dominio,riga.pagine_anteprima_eventi);
+    const oggi=giornoItaliano(new Date());
     const candidati=schede.flatMap(evento=>{
         const {mancanti,candidato,giorno,ora,inizio}=preparaEventoDiscovery(evento);
-        if(candidato) return [{...candidato,esito:'CANDIDATO',dati_da_verificare:[]}];
-        if(mancanti.includes('evento già iniziato')) return [];
+        if(candidato) return [{...candidato,immagine:evento.immagine,esito:'CANDIDATO',dati_da_verificare:[]}];
+        if(mancanti.includes('evento già iniziato')||(giorno??evento.data.slice(0,10))<oggi) return [];
         const ref=createHash('sha256').update(JSON.stringify([evento.url,evento.titolo,evento.data])).digest('hex');
         return [{...evento,ref,giorno:giorno??evento.data.slice(0,10),ora,inizio,
             esito:'DA_VERIFICARE',dati_da_verificare:mancanti}];
     });
-    return {sorgente:fonte,candidati,totale_candidati:candidati.length};
+    const stato_estrazione=candidati.length
+        ? (candidati.some(candidatoImportabile)?'EVENTI_TROVATI':'DATI_INCOMPLETI')
+        : schede.length?'SOLO_EVENTI_PASSATI'
+        : pagine.some(pagina=>pagina.dinamica)?'CONTENUTI_DINAMICI':'NESSUN_EVENTO_RICONOSCIUTO';
+    return {sorgente:fonte,candidati,totale_candidati:candidati.length,stato_estrazione,pagine};
 }
 
 router.get('/discovery/fonti',async (req,res,next)=>{

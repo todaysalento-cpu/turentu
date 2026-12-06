@@ -91,15 +91,17 @@ export function registraGestioneEventi(router, { db=pool, salvaCopertina=publish
             }
             const leggiCandidate=async()=> (await db.query(`
                 SELECT c.id,c.titolo_immagine,c.pagina_url,c.immagine_originale_url,
-                       s.nome AS fonte,s.licenza,
+                       s.nome AS fonte,s.licenza,c.confidenza,
                        (COALESCE(s.download_abilitato,FALSE) AND s.verificato_il IS NOT NULL
                          AND NULLIF(TRIM(s.licenza),'') IS NOT NULL) AS fonte_autorizzata
                 FROM public.event_image_candidates c
                 LEFT JOIN public.event_image_sources s ON s.id=c.source_id
                 WHERE c.evento_id=$1 AND c.stato IN ('pending','approved')
-                ORDER BY c.confidenza DESC NULLS LAST,c.id DESC LIMIT 20
+                ORDER BY fonte_autorizzata DESC,c.confidenza DESC NULLS LAST,c.id DESC LIMIT 20
             `,[id])).rows;
             let candidate=await leggiCandidate();
+            const pubblicazioneAbilitata=process.env.EVENT_IMAGE_REMOTE_PUBLISH_ENABLED==='true';
+            const haImportabili=()=>candidate.some(copertina=>copertina.fonte_autorizzata);
             let avviso=null;
             const pagine=new Map();
             async function cercaPagine(originale) {
@@ -108,12 +110,12 @@ export function registraGestioneEventi(router, { db=pool, salvaCopertina=publish
                 if(esito.avviso) avviso=esito.avviso;
                 candidate=await leggiCandidate();
             }
-            if(!candidate.length) await cercaPagine(true);
-            if(!candidate.length){
+            if(!haImportabili()) await cercaPagine(true);
+            if(!haImportabili()){
                 await cercaRegionali(db,{eventId:id});
                 candidate=await leggiCandidate();
             }
-            if(!candidate.length&&evento.stato==='approvato'){
+            if(!haImportabili()&&evento.stato==='approvato'){
                 try {
                     const esito=await cercaSpettacoli({eventIds:[id],dryRun:false,limit:1});
                     if(esito.stats.errori||esito.stats.bloccati) avviso='La ricerca presso Puglia Culture non è stata completata.';
@@ -124,9 +126,10 @@ export function registraGestioneEventi(router, { db=pool, salvaCopertina=publish
                 }
                 candidate=await leggiCandidate();
             }
-            if(!candidate.length) await cercaPagine(false);
+            if(!haImportabili()) await cercaPagine(false);
             return res.json({success:true,candidate,avviso,pagine_web:[...pagine.values()],
-                pubblicazione_abilitata:process.env.EVENT_IMAGE_REMOTE_PUBLISH_ENABLED==='true'});
+                candidata_consigliata_id:pubblicazioneAbilitata?(candidate.find(copertina=>copertina.fonte_autorizzata)?.id??null):null,
+                pubblicazione_abilitata:pubblicazioneAbilitata});
         } catch(error){return next(error);}
     });
 

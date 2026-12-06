@@ -177,6 +177,22 @@ router.get('/sources', handle(async (req, res) => {
 // CONFIGURAZIONE FONTI
 // ======================================================
 
+router.post('/sources', handle(async (req,res)=>{
+  const valore=req.body?.dominio;
+  if(typeof valore!=='string') return res.status(400).json({success:false,error:'Dominio non valido'});
+  const dominio=valore.trim().toLowerCase();
+  const etichetta='[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
+  const regola=new RegExp('^(?:'+etichetta+'\\.)+[a-z]{2,63}$');
+  if(dominio.length>150||!regola.test(dominio)||/\.(?:local|localhost|test|internal|invalid|onion)$/i.test(dominio)){
+    return res.status(400).json({success:false,error:'Inserisci un dominio pubblico, ad esempio www.teatro.it'});
+  }
+  await pool.query(`
+    INSERT INTO public.event_image_sources(nome,dominio)
+    VALUES ($1,$1) ON CONFLICT (dominio) DO NOTHING
+  `,[dominio]);
+  return res.json({success:true,dominio});
+}));
+
 router.patch('/sources/:id', handle(async (req, res) => {
   const id = validId(req.params.id);
 

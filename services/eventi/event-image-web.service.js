@@ -27,7 +27,11 @@ export function immaginiCopertina(html,pagina,event,originale=false) {
     const titolo=normalizza(event.titolo);
     const comune=normalizza(event.citta);
     const data=giorno.format(new Date(event.data_inizio));
-    const corrisponde=t=>[titolo,comune+' '+titolo].includes(normalizza(load(String(t??''),{},false).text()));
+    const corrisponde=t=>{
+        const testo=load(String(t??''),{},false).text();
+        const testata=normalizza(testo.split(/\s+[·|–—-]\s+/u)[0]);
+        return Boolean(titolo)&&[titolo,comune+' '+titolo].includes(testata);
+    };
     const candidati=new Map();
     let metadatiEvento=false;
     function aggiungi(valore,confidenza) {
@@ -46,7 +50,9 @@ export function immaginiCopertina(html,pagina,event,originale=false) {
             const annullato=String(record.eventStatus??'').endsWith('EventCancelled');
             if(annullato||!corrisponde(record.name)||locale!==data||
                 !comune||normalizza(record.location?.address?.addressLocality)!==comune) continue;
-            for(const image of [record.image].flat()){
+            const immagini=[record.image].flat().filter(Boolean);
+            if(!immagini.length) aggiungi($('meta[property="og:image"]').first().attr('content'),85);
+            for(const image of immagini){
                 aggiungi(typeof image==='string'?image:image?.contentUrl??image?.url,95);
             }
         }

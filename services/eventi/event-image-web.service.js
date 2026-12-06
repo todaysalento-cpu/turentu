@@ -1,6 +1,6 @@
 import { searchBraveCoverImages } from './event-cover-brave-images.service.js';
 import { redisClient } from '../../redis.js';
-import { extractOfficialEventCovers } from './event-cover-direct.service.js';
+import { extractOfficialEventCovers, isEventCoverDetail } from './event-cover-direct.service.js';
 import {linkFontiUfficiali,immaginiFontiUfficiali,hostCopertinaAutorizzato} from './event-image-official.service.js';
 import {load} from 'cheerio';
 import {createEventImageNetwork} from './event-image-network.service.js';
@@ -345,21 +345,22 @@ async function cercaPagineCopertine(db,event,{originale=false,produzione=false,c
         pagina.download_abilitato=Boolean(fonte?.download);
         pagina.stato=pagina.ricerca_abilitata?'NON_ANALIZZATA':'RICERCA_DA_ABILITARE';
     }
+    const v2 = process.env.EVENT_COVER_ENGINE_V2_ENABLED === 'true';
+    const dettaglio = pagina => v2 && isEventCoverDetail(new URL(pagina.url),event,pagina.titolo);
     const analizzabili=[...pagine.values()].filter(pagina=>pagina.ricerca_abilitata)
-        .sort((a,b)=>Number(b.ufficiale)-Number(a.ufficiale)||Number(normalizza(b.titolo).includes(normalizza(event.titolo)))-Number(normalizza(a.titolo).includes(normalizza(event.titolo)))||Number(b.download_abilitato)-Number(a.download_abilitato));
+        .sort((a,b)=>Number(dettaglio(b))-Number(dettaglio(a))||Number(b.ufficiale)-Number(a.ufficiale)||Number(normalizza(b.titolo).includes(normalizza(event.titolo)))-Number(normalizza(a.titolo).includes(normalizza(event.titolo)))||Number(b.download_abilitato)-Number(a.download_abilitato));
     const daLeggere=[];
     const visitati=new Set();
     for(const pagina of analizzabili){
         const indirizzo = new URL(pagina.url);
-        const schedaPalaflorio = indirizzo.hostname === 'www.palaflorio.it' && /^\/eventi\/[^/]+\/?$/u.test(indirizzo.pathname);
-        const chiave = process.env.EVENT_COVER_ENGINE_V2_ENABLED === 'true' && (pagina.ufficiale || schedaPalaflorio)
+        const chiave = v2 && (pagina.ufficiale || dettaglio(pagina))
             ? indirizzo.pathname.replace(/\/$/u, '') + '@' + pagina.dominio : pagina.dominio;
         if(visitati.has(chiave)) continue;
         daLeggere.push(pagina);
         visitati.add(chiave);
-        if(daLeggere.length===4) break;
+        if(daLeggere.length===(v2 && !originale && !produzione ? 8 : 4)) break;
     }
-    await Promise.all(daLeggere.map(async pagina=>{
+    async function analizzaPagina(pagina){
         const url=new URL(pagina.url);
         let html;
         try {html=await lettore.readPage(url.href);}
@@ -389,8 +390,7 @@ async function cercaPagineCopertine(db,event,{originale=false,produzione=false,c
                 if(!proposte.has(href)) proposte.set(href,proposta);
             }
         }
-        const schedaPalaflorio = url.hostname === 'www.palaflorio.it' && /^\/eventi\/[^/]+\/?$/u.test(url.pathname);
-        if(process.env.EVENT_COVER_ENGINE_V2_ENABLED === 'true' && (pagina.ufficiale || schedaPalaflorio) && !produzione){
+        if(v2 && (pagina.ufficiale || dettaglio(pagina)) && !produzione){
             for(const [href,confidenza] of extractOfficialEventCovers(html,url,event,hostCopertinaAutorizzato)){
                 if(!proposte.has(href)) proposte.set(href,{confidenza,tipo:null});
             }
@@ -419,7 +419,12 @@ async function cercaPagineCopertine(db,event,{originale=false,produzione=false,c
                 ON CONFLICT (evento_id,immagine_originale_url) DO NOTHING
             `,[event.id,fonti.get(url.hostname).id,event.titolo,url.href,immagine,confidenza,tipo]);
         }
-    }));
+    }
+    for(let i=0;i<daLeggere.length;i+=4){
+        const gruppo=daLeggere.slice(i,i+4);
+        await Promise.all(gruppo.map(analizzaPagina));
+        if(gruppo.some(pagina=>pagina.download_abilitato&&pagina.stato==='LOCANDINA_TROVATA')) break;
+    }
     return {pagine:[...pagine.values()],avviso:null,crediti:creditiOriginali,fontiUfficiali:linkOriginali};
 }
 

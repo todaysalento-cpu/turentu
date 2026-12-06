@@ -7,9 +7,29 @@ const italianDate = new Intl.DateTimeFormat('it-IT', {
   timeZone: 'Europe/Rome', day: 'numeric', month: 'long', year: 'numeric'
 });
 
+const detailPath = /\/(?:event[io]?|events|concert[io]|spettacol[io])\/[^/]+(?:\/[^/]+)*\/?$/iu;
+
+function eventTitleMatches(value, event) {
+  const title = normalize(event.titolo);
+  const text = normalize(value);
+  if (!title) return false;
+  if (text === title || (title.length >= 8 && text.startsWith(title+' '))) return true;
+  const [artist, edition] = String(event.titolo).split(/\s+[-–—]\s+/u, 2);
+  const year = edition?.match(/\b20\d{2}\b/u)?.[0];
+  const artistName = normalize(artist);
+  return Boolean(year && artistName.length >= 3 && text.startsWith(artistName+' ') &&
+    text.split(' ').includes(year));
+}
+
+export function isEventCoverDetail(page, event, resultTitle = '') {
+  if (!detailPath.test(page.pathname)) return false;
+  return eventTitleMatches(page.pathname.split('/').filter(Boolean).at(-1), event) ||
+    eventTitleMatches(resultTitle, event);
+}
+
 export function extractOfficialEventCovers(html, page, event, authorizeHost) {
   const candidates = new Map();
-  if (!/^\/eventi\/[^/]+\/?$/u.test(page.pathname)) return candidates;
+  if (!detailPath.test(page.pathname)) return candidates;
   const title = normalize(event.titolo);
   const city = normalize(event.citta);
   const date = new Date(event.data_inizio);
@@ -17,16 +37,13 @@ export function extractOfficialEventCovers(html, page, event, authorizeHost) {
 
   const $ = load(html);
   $('nav, footer, aside, script, style, [role="navigation"]').remove();
-  const heading = $('h1, h2').filter((_, node) => {
-    const headingTitle = normalize($(node).text());
-    return headingTitle === title || (title.length >= 8 && headingTitle.startsWith(title+' '));
-  }).first();
+  const heading = $('h1, h2').filter((_, node) => eventTitleMatches($(node).text(), event)).first();
   if (!heading.length) return candidates;
 
   const eventDate = normalize(italianDate.format(date));
   const hasText = (content, term) => (' '+content+' ').includes(' '+term+' ');
   const pageSlug = normalize(page.pathname.split('/').filter(Boolean).at(-1));
-  if (!pageSlug.replaceAll(' ', '').includes(title.replaceAll(' ', ''))) return candidates;
+  if (!eventTitleMatches(pageSlug, event) && !pageSlug.replaceAll(' ', '').includes(title.replaceAll(' ', ''))) return candidates;
   const main = heading.closest('main, [role="main"], article');
   const scope = main.length ? main : $('body');
   const eventNodes = [];
@@ -49,7 +66,7 @@ export function extractOfficialEventCovers(html, page, event, authorizeHost) {
     catch { return; }
     if (/\b(?:logo|default|placeholder|banner|avatar|favicon|sponsor|advertisement)\b/u.test(filename+' '+evidence)) return;
     const distinctive = title.split(' ').filter(token => token.length >= 5 && !/^\d+$/u.test(token));
-    if (!hasText(evidence, title) && !distinctive.some(token => (hasText(filename, token) || hasText(filename, 'd'+token)))) return;
+    if (!eventTitleMatches(evidence, event) && !distinctive.some(token => (hasText(filename, token) || hasText(filename, 'd'+token)))) return;
     candidates.set(url.href, Math.max(score, candidates.get(url.href) ?? 0));
   }
 

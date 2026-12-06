@@ -124,9 +124,8 @@ export function registraGestioneEventi(router, { db=pool, salvaCopertina=publish
                 if(esito.avviso) avviso=esito.avviso;
                 candidate=await leggiCandidate();
             }
-            if(!haImportabili()) await cercaPagine(true);
             if(!haImportabili()){
-                await cercaRegionali(db,{eventId:id});
+                await Promise.all([cercaPagine(true),cercaRegionali(db,{eventId:id})]);
                 candidate=await leggiCandidate();
             }
             if(!haImportabili()&&evento.stato==='approvato'){

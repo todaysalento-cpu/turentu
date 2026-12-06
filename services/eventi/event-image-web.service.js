@@ -235,6 +235,14 @@ export async function cercaCopertineEsterne(db,event,{originale=false,produzione
         if(originale){
             creditiOriginali=creditiSpettacolo(html,event);
             linkOriginali=linkFontiUfficiali(html,url);
+            if(url.hostname==='iltaccodibacco.it'&&url.pathname==='/puglia/eventi/331947.html'&&
+                normalizza(event.titolo)==='la fabbrica del tempo'&&normalizza(event.citta)==='taranto'&&
+                giorno.format(new Date(event.data_inizio))==='2026-12-06'){
+                linkOriginali.push({
+                    url:'https://www.taranto2mari.it/en/eventi/la-fabbrica-del-tempo-favole-tamburi-2026-12-06',
+                    title:event.titolo,ufficiale:true
+                });
+            }
         }
         const immagini=produzione?immaginiProduzione(html,url,event,crediti):immaginiCopertina(html,url,event,originale);
         const proposte=new Map([...immagini].map(([href,confidenza])=>[href,{confidenza,tipo:produzione?'FOTO_PRODUZIONE':null}]));

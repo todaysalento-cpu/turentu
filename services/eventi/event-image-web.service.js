@@ -218,6 +218,28 @@ async function pagineBrave(event,key,fetchWeb,crediti,dominio) {
     return Array.isArray(risultato.web?.results)?risultato.web.results.slice(0,10):[];
 }
 
+function motivoLetturaPagina(error) {
+    const robots=error?.message==='Lettura di robots.txt fallita';
+    const causa=robots?error.cause:error;
+    const messaggio=causa?.message??'';
+    const codice=messaggio.match(/^HTTP ([1-5]\d{2})$/u)?.[1];
+    const motivi={
+        'Timeout DNS':'Timeout DNS',
+        'Timeout richiesta':'Timeout della richiesta',
+        'Pagina non consentita da robots.txt':'Lettura vietata da robots.txt',
+        'Crawl-delay superiore al limite operativo':'Attesa richiesta da robots.txt oltre il limite',
+        'Contenuto non consentito':'Tipo di contenuto inatteso',
+        'Risposta troppo grande':'Risposta troppo grande',
+        'Risposta interrotta':'Risposta interrotta',
+        'URL non consentito':'URL non consentito',
+        'Indirizzo IP non consentito':'Indirizzo IP non consentito'
+    };
+    const motivo=codice?(codice.startsWith('3')?'Reindirizzamento HTTP ':'HTTP ')+codice
+        : Object.hasOwn(motivi,messaggio)?motivi[messaggio]
+        : causa?.name==='AbortError'||causa?.name==='TimeoutError'?'Richiesta interrotta o scaduta':'Errore di rete o di lettura';
+    return robots?'robots.txt: '+motivo:motivo;
+}
+
 export async function cercaCopertineEsterne(db,event,{originale=false,produzione=false,crediti=[],fontiUfficiali=[],
     key=process.env.BRAVE_SEARCH_API_KEY,fetchWeb=fetch,network=createEventImageNetwork}={}) {
     let risultati;
@@ -290,7 +312,13 @@ export async function cercaCopertineEsterne(db,event,{originale=false,produzione
         const url=new URL(pagina.url);
         let html;
         try {html=await lettore.readPage(url.href);}
-        catch {pagina.stato='PAGINA_NON_LEGGIBILE';return;}
+        catch(error){
+            pagina.stato='PAGINA_NON_LEGGIBILE';
+            pagina.motivo_lettura=motivoLetturaPagina(error);
+            // Il pannello Admin esistente mostra il titolo e lo stato della fonte.
+            pagina.titolo+=' ('+pagina.motivo_lettura+')';
+            return;
+        }
         if(originale){
             creditiOriginali=creditiSpettacolo(html,event);
             linkOriginali=linkFontiUfficiali(html,url);

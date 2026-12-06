@@ -211,7 +211,9 @@ export function createEventImageNetwork({domains=ALLOWED_DOMAINS}={}) {
       return pageCache.get(key);
     }
 
-    const robots = await getRobots(url);
+    const robots = await getRobots(url).catch(cause => {
+      throw new Error('Lettura di robots.txt fallita', {cause});
+    });
 
     if (robots.isAllowed(key, USER_AGENT) !== true) {
       throw new Error('Pagina non consentita da robots.txt');

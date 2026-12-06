@@ -11,7 +11,12 @@ export function registraGestioneEventi(router, { db=pool, salvaCopertina=publish
     router.get('/catalogo', async (_req,res,next)=>{
         try {
             const {rows}=await db.query(`
-                SELECT ${campi} FROM public.eventi
+                SELECT ${campi}, ARRAY(
+                    SELECT DISTINCT s.sorgente FROM public.eventi_sorgenti_esterne s
+                    WHERE s.evento_id=e.id AND NULLIF(TRIM(s.sorgente),'') IS NOT NULL
+                    ORDER BY s.sorgente
+                ) AS fonti
+                FROM public.eventi e
                 WHERE stato IN ('in_attesa','approvato') AND COALESCE(data_fine,data_inizio)>NOW()
                 ORDER BY data_inizio,id
             `);

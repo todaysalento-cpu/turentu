@@ -177,20 +177,57 @@ router.get('/sources', handle(async (req, res) => {
 // CONFIGURAZIONE FONTI
 // ======================================================
 
-router.post('/sources', handle(async (req,res)=>{
-  const valore=req.body?.dominio;
-  if(typeof valore!=='string') return res.status(400).json({success:false,error:'Dominio non valido'});
+function dominioPubblico(valore) {
+  if(typeof valore!=='string') return null;
   const dominio=valore.trim().toLowerCase();
   const etichetta='[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
   const regola=new RegExp('^(?:'+etichetta+'\\.)+[a-z]{2,63}$');
-  if(dominio.length>150||!regola.test(dominio)||/\.(?:local|localhost|test|internal|invalid|onion)$/i.test(dominio)){
-    return res.status(400).json({success:false,error:'Inserisci un dominio pubblico, ad esempio www.teatro.it'});
-  }
+  return dominio.length<=150&&regola.test(dominio)&&! /\.(?:local|localhost|test|internal|invalid|onion)$/i.test(dominio)
+    ? dominio : null;
+}
+
+router.post('/sources', handle(async (req,res)=>{
+  const dominio=dominioPubblico(req.body?.dominio);
+  if(!dominio) return res.status(400).json({success:false,error:'Inserisci un dominio pubblico, ad esempio www.teatro.it'});
   await pool.query(`
     INSERT INTO public.event_image_sources(nome,dominio)
     VALUES ($1,$1) ON CONFLICT (dominio) DO NOTHING
   `,[dominio]);
   return res.json({success:true,dominio});
+}));
+
+router.post('/sources/abilita-lotto', handle(async (req,res)=>{
+  const {domini,condizioni_utilizzo,abilita_download,licenza,diritti_verificati}=req.body??{};
+  const condizioni=typeof condizioni_utilizzo==='string'?condizioni_utilizzo.trim():'';
+  const licenzaConfermata=typeof licenza==='string'?licenza.trim():'';
+  if(!Array.isArray(domini)||!domini.length||domini.length>50||
+      !condizioni||condizioni.length>2000||typeof abilita_download!=='boolean'||
+      (abilita_download&&(diritti_verificati!==true||!licenzaConfermata||licenzaConfermata.length>200))){
+    return res.status(400).json({success:false,error:'Controlla domini, condizioni d’uso e licenza.'});
+  }
+  const selezione=[...new Set(domini.map(dominioPubblico))];
+  if(selezione.includes(null)){
+    return res.status(400).json({success:false,error:'Selezione contenente un dominio non valido.'});
+  }
+  const {rows}=await pool.query(`
+    INSERT INTO public.event_image_sources AS fonte
+      (nome,dominio,ricerca_abilitata,download_abilitato,condizioni_utilizzo,licenza,verificato_il)
+    SELECT dominio,dominio,TRUE,$3,$2,CASE WHEN $3 THEN $4 ELSE NULL END,
+           CASE WHEN $3 THEN NOW() ELSE NULL END
+    FROM unnest($1::text[]) AS nuovi(dominio)
+    ORDER BY dominio
+    ON CONFLICT (dominio) DO UPDATE SET
+      ricerca_abilitata=TRUE,
+      download_abilitato=fonte.download_abilitato OR EXCLUDED.download_abilitato,
+      condizioni_utilizzo=COALESCE(NULLIF(TRIM(fonte.condizioni_utilizzo),''),EXCLUDED.condizioni_utilizzo),
+      licenza=COALESCE(NULLIF(TRIM(fonte.licenza),''),EXCLUDED.licenza),
+      verificato_il=COALESCE(fonte.verificato_il,EXCLUDED.verificato_il)
+    WHERE (NULLIF(TRIM(fonte.condizioni_utilizzo),'') IS NULL OR TRIM(fonte.condizioni_utilizzo)=EXCLUDED.condizioni_utilizzo)
+      AND (NOT EXCLUDED.download_abilitato OR NULLIF(TRIM(fonte.licenza),'') IS NULL OR TRIM(fonte.licenza)=EXCLUDED.licenza)
+    RETURNING dominio,ricerca_abilitata,download_abilitato
+  `,[selezione,condizioni,abilita_download,licenzaConfermata]);
+  const abilitate=new Set(rows.map(fonte=>fonte.dominio));
+  return res.json({success:true,abilitate:rows,da_verificare:selezione.filter(dominio=>!abilitate.has(dominio))});
 }));
 
 router.patch('/sources/:id', handle(async (req, res) => {

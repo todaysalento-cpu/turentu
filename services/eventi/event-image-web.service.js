@@ -79,13 +79,20 @@ export function immaginiProduzione(html,pagina,event,crediti) {
         .filter(img=>normalizza($(img).attr('alt')).includes(titolo))
         .flatMap(img=>[$(img).attr('data-src'),$(img).attr('src')]);
     valori.push($('meta[property="og:image"]').first().attr('content'));
+    const teatriPistoia=pagina.hostname==='www.teatridipistoia.it';
+    if(teatriPistoia){
+        valori.push(...$('a[href*="/wp-content/uploads/"]').toArray().map(a=>$(a).attr('href')));
+    }
     for(const valore of valori){
         const url=paginaHttps(valore,pagina.href);
         if(!url||url.hostname!==pagina.hostname) continue;
         let nome;
         try {nome=normalizza(decodeURIComponent(url.pathname.split('/').at(-1)));}
         catch {continue;}
-        if(!(' '+nome+' ').includes(' '+titolo+' ')) continue;
+        const fotoPistoia=teatriPistoia&&url.pathname.startsWith('/wp-content/uploads/')&&
+            /\.(?:jpe?g|png|webp)$/iu.test(url.pathname)&&
+            nome.replaceAll(' ','').includes(titolo.replaceAll(' ',''));
+        if(!fotoPistoia&&!(' '+nome+' ').includes(' '+titolo+' ')) continue;
         if(/\b(?:20\d{2} \d{1,2} \d{1,2}|\d{1,2} \d{1,2} 20\d{2}|20\d{6})\b/u.test(nome)) continue;
         immagini.set(url.href,65);
     }
@@ -166,6 +173,9 @@ export async function cercaCopertineEsterne(db,event,{originale=false,produzione
         `,[event.id]);
         const pagina=riga?.descrizione?.match(/^Fonte: (https:\/\/\S+)$/)?.[1];
         risultati=pagina?[{url:pagina,titolo:event.titolo}]:[];
+    }else if(produzione&&normalizza(event.titolo)==='extraterrestri'&&
+        ['danila barone','dario garofalo'].every(nome=>crediti.map(normalizza).includes(nome))){
+        risultati=[{url:'https://www.teatridipistoia.it/produzioni/extraterrestri/',titolo:event.titolo,ufficiale:true}];
     }else if(fontiUfficiali.length){
         risultati=fontiUfficiali;
     }else{

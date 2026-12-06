@@ -1,3 +1,7 @@
+import {createHmac} from 'node:crypto';
+import jwt from 'jsonwebtoken';
+import {JWT_SECRET} from '../../config/security.js';
+import {preparaEventoDiscovery} from '../../services/eventi/sources/event-discovery-import.js';
 import {discoverEventSources} from '../../services/eventi/sources/event-source-discovery.js';
 import {pool} from '../../db/db.js';
 import {candidatoImportabile,importaEventiFonte} from '../../services/eventi/event-tacco-di-bacco-import.service.js';
@@ -8,6 +12,7 @@ import {fonteAnteprimaDisponibile,leggiAnteprimaEventi} from '../../services/eve
 const router = express.Router();
 registraGestioneEventi(router);
 const cache = new Map();
+const chiaveDiscovery = createHmac('sha256',JWT_SECRET).update('admin-event-discovery-import').digest();
 let ricercaFontiInCorso = false;
 
 router.post('/discovery',async (req,res,next)=>{
@@ -20,11 +25,51 @@ router.post('/discovery',async (req,res,next)=>{
     res.set('Cache-Control','private, no-store');
     try {
         const fonti=await discoverEventSources(query,{db:pool,key});
+        const subject=String(req.user.id);
+        for (const fonte of fonti) {
+            fonte.schede=fonte.schede.map(evento=>{
+                const {mancanti,candidato}=preparaEventoDiscovery(evento);
+                const selezione=candidato?jwt.sign({candidato},chiaveDiscovery,{
+                    algorithm:'HS256',expiresIn:'30m',subject
+                }):null;
+                return {...evento,mancanti,selezione,ref:candidato?.ref};
+            });
+        }
         return res.json({success:true,fonti});
     } catch(error) {
         return next(error);
     } finally {
         ricercaFontiInCorso=false;
+    }
+});
+
+router.post('/discovery/importa',async (req,res,next)=>{
+    const {selezioni}=req.body??{};
+    if(!Array.isArray(selezioni)||!selezioni.length||selezioni.length>50||
+        selezioni.some(token=>typeof token!=='string'||!token.length||token.length>4096)){
+        return res.status(400).json({message:'Seleziona da 1 a 50 eventi.'});
+    }
+    const candidati=new Map();
+    try {
+        for(const token of selezioni){
+            const {candidato}=jwt.verify(token,chiaveDiscovery,{
+                algorithms:['HS256'],subject:String(req.user.id)
+            });
+            candidati.set(candidato.ref,candidato);
+        }
+    } catch {
+        return res.status(409).json({message:'Selezione scaduta o non valida. Ripeti la ricerca.'});
+    }
+    let db;
+    try {
+        db=await pool.connect();
+        const esito=await importaEventiFonte(db,{candidati:[...candidati.values()]},'web-discovery',{applica:true});
+        res.set('Cache-Control','private, no-store');
+        return res.json({success:true,...esito});
+    } catch(error) {
+        return next(error);
+    } finally {
+        db?.release();
     }
 });
 

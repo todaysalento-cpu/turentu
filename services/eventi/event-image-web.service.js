@@ -296,7 +296,7 @@ async function cercaPagineCopertine(db,event,{originale=false,produzione=false,c
         const {rows:[riga]}=await db.query(`
             SELECT e.descrizione FROM public.eventi e WHERE e.id=$1 AND EXISTS (
                 SELECT 1 FROM public.eventi_sorgenti_esterne s WHERE s.evento_id=e.id
-                  AND s.sorgente IN ('puglia-culture','tacco-di-bacco','andiamo-in-puglia','unpli-puglia')
+                  AND s.sorgente IN ('puglia-culture','tacco-di-bacco','andiamo-in-puglia','unpli-puglia','web-discovery')
             )
         `,[event.id]);
         const pagina=riga?.descrizione?.match(/^Fonte: (https:\/\/\S+)$/)?.[1];

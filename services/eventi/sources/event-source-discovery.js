@@ -59,6 +59,7 @@ function samplePage(html, page, fallbackTitle) {
             url: url?.hostname === page.hostname ? url.href : page.href,
             immagine: cover(record.image, page) ||
                 (records.length === 1 && summary.includes(normalize(title)) ? cover(openGraph, page) : null),
+            tema: [record['@type']].flat().join(' ').replace(/([a-z])([A-Z])/gu, '$1 $2'),
             strutturato: true
         }];
     });
@@ -98,16 +99,39 @@ function samplePage(html, page, fallbackTitle) {
     }];
 }
 
+const stopWords = new Set(['eventi','evento','della','delle','degli','dello','nella','nelle','prossimi','programma','calendario','locandina','per','con']);
+const topics = [
+    ['sagra','sagre','enogastronomia'], ['concerto','concerti','musica','musicale'],
+    ['teatro','teatrale','teatrali','spettacolo','spettacoli'],
+    ['festival','rassegna','rassegne'], ['mostra','mostre','esposizione']
+];
+
+function queryTerms(query) {
+    return [...new Set(normalize(query).split(' ').filter(word => word.length >= 3 && !stopWords.has(word)))];
+}
+
+function relevance(keywords, values) {
+    if (!keywords.length) return 1;
+    const words = new Set(normalize(values.join(' ')).split(' '));
+    return keywords.filter(word => words.has(word) ||
+        topics.some(topic => topic.includes(word) && topic.some(alias => words.has(alias)))).length / keywords.length;
+}
+
 function evaluate(events, pages, keywords) {
-    const sample = [...events.values()].slice(0, 10);
+    const today = new Date().toISOString().slice(0,10);
+    const ranked = [...events.values()].map(event => {
+        const date = new Date(event.data);
+        const month = new Intl.DateTimeFormat('it-IT',{month:'long',timeZone:'Europe/Rome'}).format(date);
+        const score = relevance(keywords,[event.titolo,event.comune,event.sede,event.tema,new URL(event.url).pathname,month]);
+        return {event,score,future:event.data.slice(0,10) >= today};
+    }).sort((a,b) => Number(b.future)-Number(a.future) || b.score-a.score ||
+        Number(Boolean(b.event.immagine))-Number(Boolean(a.event.immagine)));
+    const sample = ranked.slice(0, 10).map(({event}) => event);
     const count = predicate => sample.filter(predicate).length;
     const immagini = count(event => event.immagine);
     const completi = count(event => event.comune && event.sede && /T\d{2}:\d{2}/u.test(event.data));
     const strutturati = count(event => event.strutturato);
-    const pertinenti = count(event => {
-        const search = normalize([event.titolo, event.comune, event.sede, new URL(event.url).pathname].join(' '));
-        return keywords.some(word => search.split(' ').includes(word));
-    });
+    const pertinenti = ranked.slice(0,10).filter(item => item.score >= 0.6).length;
     return {
         schede: sample,
         analizzate: sample.length,
@@ -132,20 +156,27 @@ async function searchBrave(query, key, fetchWeb) {
 
 export async function discoverEventSources(query, { db, key, fetchWeb = fetch,
     network = createEventImageNetwork }) {
-    const searches = await Promise.allSettled([
-        searchBrave(query, key, fetchWeb),
-        searchBrave(query + ' calendario programma locandina', key, fetchWeb)
-    ]);
+    const keywords = queryTerms(query);
+    const locale = /\b(?:puglia|salento|lecce|bari|brindisi|taranto|foggia|andria|trani|barletta|gallipoli|otranto)\b/u.test(normalize(query));
+    const queryBase = keywords.join(' ') || query;
+    const variants = new Set([query, 'calendario eventi ' + queryBase, 'programma ' + queryBase]);
+    if (locale) {
+        variants.add('site:iltaccodibacco.it ' + queryBase);
+        const domain = keywords.some(word => ['sagra','sagre','proloco','pro-loco'].includes(word))
+            ? 'prolocopuglia.it' : 'pugliaculture.it';
+        variants.add('site:' + domain + ' ' + queryBase);
+    }
+    const searches = await Promise.allSettled([...variants].map(variant => searchBrave(variant,key,fetchWeb)));
     if (searches.every(search => search.status === 'rejected')) throw searches[0].reason;
-    const [main = [], alternative = []] = searches.map(search => search.value);
-    const results = [...Array(Math.max(main.length, alternative.length)).keys()]
-        .flatMap(index => [main[index], alternative[index]]);
+    const lists = searches.map(search => search.value ?? []);
+    const results = Array.from({length:Math.max(...lists.map(list => list.length))},
+        (_,index) => lists.map(list => list[index])).flat();
     const groups = new Map();
     for (const result of results) {
         const page = publicUrl(result?.url);
         if (!page) continue;
         if (!groups.has(page.hostname)) {
-            if (groups.size === 12) continue;
+            if (groups.size === 18) continue;
             groups.set(page.hostname, new Map());
         }
         const pages = groups.get(page.hostname);
@@ -159,8 +190,6 @@ export async function discoverEventSources(query, { db, key, fetchWeb = fetch,
     );
     const known = new Map(rows.map(row => [row.dominio, row]));
     const reader = network({ domains: new Set(domains), maxPageCrawlDelay: 8 });
-    const stopWords = new Set(['eventi', 'evento', 'della', 'delle', 'degli', 'nella', 'nelle', 'prossimi']);
-    const keywords = normalize(query).split(' ').filter(word => word.length >= 3 && !stopWords.has(word));
     const sources = await Promise.all([...groups].map(async ([dominio, hits]) => {
         const sample = new Map();
         const pages = [];
@@ -175,15 +204,17 @@ export async function discoverEventSources(query, { db, key, fetchWeb = fetch,
                     const identity = normalize(event.titolo) + '|' + event.data + '|' + normalize(event.comune || event.sede);
                     if (!sample.has(identity) || !sample.get(identity).immagine) sample.set(identity, event);
                 }
-                if (queue.length < 3 && !events.some(event => event.immagine)) {
+                if (queue.length < 3) {
                     const $ = load(html);
                     const eventLinks = $('main a[href], article a[href], [role="main"] a[href]').toArray();
                     const links = [...events.map(event => [event.url, event.titolo]),
                         ...eventLinks.slice(0, 150).map(node => [$(node).attr('href'), $(node).text()])];
+                    links.sort((a,b) => relevance(keywords,b)-relevance(keywords,a));
                     for (const [href, label] of links) {
                         const detail = publicUrl(href, page);
                         if (!detail || detail.hostname !== dominio || seen.has(detail.href) ||
-                            !detailPath.test(detail.pathname)) continue;
+                            (!detailPath.test(detail.pathname) &&
+                             (!keywords.length || label.trim().length < 8 || relevance(keywords,[label,detail.pathname]) < 0.6))) continue;
                         seen.add(detail.href);
                         queue.push([detail.href, label.trim().slice(0, 180)]);
                         if (queue.length === 3) break;
@@ -197,5 +228,6 @@ export async function discoverEventSources(query, { db, key, fetchWeb = fetch,
         return { dominio, censita: known.has(dominio), riuso_verificato: Boolean(known.get(dominio)?.riuso_verificato),
             ...evaluate(sample, pages, keywords) };
     }));
-    return sources.sort((a, b) => (b.punteggio ?? -1) - (a.punteggio ?? -1) || b.analizzate - a.analizzate);
+    return sources.sort((a, b) => b.pertinenti-a.pertinenti ||
+        (b.punteggio ?? -1)-(a.punteggio ?? -1) || b.analizzate-a.analizzate);
 }

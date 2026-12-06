@@ -114,6 +114,9 @@ export function registraGestioneEventi(router, { db=pool, salvaCopertina=publish
             const haImportabili=()=>candidate.some(copertina=>copertina.fonte_autorizzata);
             let avviso=null;
             const pagine=new Map();
+            const diagnosticaCopertine=[];
+            const braveImagesV2=process.env.EVENT_COVER_ENGINE_V2_ENABLED==='true' &&
+                process.env.EVENT_COVER_BRAVE_IMAGES_ENABLED==='true';
             let crediti=[];
             let fontiUfficiali=[];
             async function cercaPagine(originale,produzione=false,soloUfficiali=false) {
@@ -123,6 +126,7 @@ export function registraGestioneEventi(router, { db=pool, salvaCopertina=publish
                     const precedente=pagine.get(pagina.url);
                     if(!precedente||!['LOCANDINA_TROVATA','FOTO_PRODUZIONE_TROVATA','MANIFESTO_RASSEGNA_TROVATO','COPERTINA_TOUR_TROVATA','FOTO_ARTISTA_TROVATA'].includes(precedente.stato)) pagine.set(pagina.url,pagina);
                 }
+                diagnosticaCopertine.push(...(esito.diagnostica_copertine??[]));
                 if(esito.avviso) avviso=esito.avviso;
                 candidate=await leggiCandidate();
             }
@@ -143,9 +147,10 @@ export function registraGestioneEventi(router, { db=pool, salvaCopertina=publish
             }
             const haLocandina=()=>candidate.some(copertina=>copertina.fonte_autorizzata&&!copertina.manifesto_rassegna&&!copertina.foto_produzione&&!copertina.copertina_tour&&!copertina.foto_artista);
             if(!haLocandina()&&fontiUfficiali.length) await cercaPagine(false,false,true);
-            if(!haLocandina()) await cercaPagine(false);
+            if(!haLocandina()&&(!braveImagesV2||!fontiUfficiali.length)) await cercaPagine(false);
             if(!haLocandina()&&!candidate.some(copertina=>copertina.fonte_autorizzata&&copertina.foto_produzione)&&crediti.length>=2) await cercaPagine(false,true);
             return res.json({success:true,candidate,avviso,pagine_web:[...pagine.values()],
+                ...(braveImagesV2?{diagnostica_copertine:diagnosticaCopertine}:{}),
                 candidata_consigliata_id:pubblicazioneAbilitata?(candidate.find(copertina=>copertina.fonte_autorizzata&&!copertina.foto_artista)?.id??null):null,
                 pubblicazione_abilitata:pubblicazioneAbilitata});
         } catch(error){return next(error);}

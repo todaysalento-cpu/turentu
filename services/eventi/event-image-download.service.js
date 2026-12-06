@@ -1,3 +1,4 @@
+import { inspectCoverImage } from './event-cover-validation.service.js';
 import {hostCopertinaAutorizzato} from './event-image-official.service.js';
 import { createEventImageNetwork } from "./event-image-network.service.js";
 import https from 'node:https';
@@ -141,7 +142,12 @@ async function downloadImage(url, domain) {
           return;
         }
 
-        resolve(Buffer.concat(chunks));
+        const buffer = Buffer.concat(chunks);
+        if (process.env.EVENT_COVER_ENGINE_V2_ENABLED !== 'true') {
+          resolve(buffer);
+          return;
+        }
+        inspectCoverImage(buffer, type).then(() => resolve(buffer), reject);
       });
     });
 

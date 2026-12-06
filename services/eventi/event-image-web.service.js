@@ -1,3 +1,6 @@
+import { searchBraveCoverImages } from './event-cover-brave-images.service.js';
+import { redisClient } from '../../redis.js';
+import { extractOfficialEventCovers } from './event-cover-direct.service.js';
 import {linkFontiUfficiali,immaginiFontiUfficiali,hostCopertinaAutorizzato} from './event-image-official.service.js';
 import {load} from 'cheerio';
 import {createEventImageNetwork} from './event-image-network.service.js';
@@ -284,7 +287,7 @@ function motivoLetturaPagina(error) {
     return robots?'robots.txt: '+motivo:motivo;
 }
 
-export async function cercaCopertineEsterne(db,event,{originale=false,produzione=false,crediti=[],fontiUfficiali=[],ricercaMirata=false,
+async function cercaPagineCopertine(db,event,{originale=false,produzione=false,crediti=[],fontiUfficiali=[],ricercaMirata=false,
     key=process.env.BRAVE_SEARCH_API_KEY,fetchWeb=fetch,network=createEventImageNetwork}={}) {
     let risultati;
     let creditiOriginali=[];
@@ -347,9 +350,12 @@ export async function cercaCopertineEsterne(db,event,{originale=false,produzione
     const daLeggere=[];
     const visitati=new Set();
     for(const pagina of analizzabili){
-        if(visitati.has(pagina.dominio)) continue;
+        const indirizzo = new URL(pagina.url);
+        const chiave = process.env.EVENT_COVER_ENGINE_V2_ENABLED === 'true' && pagina.ufficiale
+            ? indirizzo.pathname.replace(/\/$/u, '') + '@' + pagina.dominio : pagina.dominio;
+        if(visitati.has(chiave)) continue;
         daLeggere.push(pagina);
-        visitati.add(pagina.dominio);
+        visitati.add(chiave);
         if(daLeggere.length===4) break;
     }
     await Promise.all(daLeggere.map(async pagina=>{
@@ -382,6 +388,11 @@ export async function cercaCopertineEsterne(db,event,{originale=false,produzione
                 if(!proposte.has(href)) proposte.set(href,proposta);
             }
         }
+        if(process.env.EVENT_COVER_ENGINE_V2_ENABLED === 'true' && pagina.ufficiale && !produzione){
+            for(const [href,confidenza] of extractOfficialEventCovers(html,url,event,hostCopertinaAutorizzato)){
+                if(!proposte.has(href)) proposte.set(href,{confidenza,tipo:null});
+            }
+        }
         if(ricercaMirata&&!produzione&&!proposte.size){
             const immagine=copertinaTour(html,url,event);
             if(immagine) proposte.set(immagine,{confidenza:50,tipo:'COPERTINA_TOUR'});
@@ -408,4 +419,46 @@ export async function cercaCopertineEsterne(db,event,{originale=false,produzione
         }
     }));
     return {pagine:[...pagine.values()],avviso:null,crediti:creditiOriginali,fontiUfficiali:linkOriginali};
+}
+
+export async function cercaCopertineEsterne(db,event,options={}){
+    if(process.env.EVENT_COVER_ENGINE_V2_ENABLED !== 'true' ||
+       process.env.EVENT_COVER_BRAVE_IMAGES_ENABLED !== 'true' ||
+       options.originale || options.produzione){
+        return cercaPagineCopertine(db,event,options);
+    }
+
+    const trovato = esito => esito?.pagine.some(pagina => pagina.stato === 'LOCANDINA_TROVATA' && pagina.download_abilitato);
+    const diretto = options.fontiUfficiali?.length ? await cercaPagineCopertine(db,event,options) : null;
+    if(trovato(diretto)) return diretto;
+
+    const immagini = await searchBraveCoverImages(event,{
+        key:options.key ?? process.env.BRAVE_SEARCH_API_KEY,
+        redis:options.redis ?? redisClient,
+        fetchWeb:options.fetchWeb
+    });
+    const viste = new Set(diretto?.pagine.map(pagina => pagina.url));
+    // Verifica indipendentemente l'immagine nella pagina prima di registrare una candidata.
+    const fonti = [];
+    for(const risultato of immagini.risultati){
+        if(viste.has(risultato.pagina)) continue;
+        viste.add(risultato.pagina);
+        fonti.push({url:risultato.pagina,titolo:new URL(risultato.pagina).hostname});
+    }
+    const daImmagini = fonti.length
+        ? await cercaPagineCopertine(db,event,{...options,fontiUfficiali:fonti}) : null;
+    const dalWeb = trovato(daImmagini) ? null
+        : await cercaPagineCopertine(db,event,{...options,fontiUfficiali:[]});
+    const esiti = [diretto,daImmagini,dalWeb].filter(Boolean);
+    const pagine = new Map();
+    for(const esito of esiti){
+        for(const pagina of esito.pagine){
+            if(!pagine.has(pagina.url) || pagina.stato === 'LOCANDINA_TROVATA') pagine.set(pagina.url,pagina);
+        }
+    }
+    return {
+        ...esiti.at(-1),
+        pagine:[...pagine.values()],
+        diagnostica_copertine:[{provider:'brave-images',stato:immagini.stato,risultati:immagini.risultati.length}]
+    };
 }

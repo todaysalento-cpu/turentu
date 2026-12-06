@@ -1,3 +1,4 @@
+import { cercaCopertineEsterne } from '../../services/eventi/event-image-web.service.js';
 import { searchEventImages } from '../../services/eventi/event-image-search.service.js';
 import { registraImmaginiRegionali } from '../../services/eventi/event-image-weareinpuglia.service.js';
 import { pool } from '../../db/db.js';
@@ -6,7 +7,7 @@ import { publishManualEventImage } from '../../services/eventi/event-image-manua
 const campi = 'id, titolo, categoria, data_inizio, data_fine, luogo_nome, citta, stato, immagine_url';
 const idValido = id => /^[1-9][0-9]{0,9}$/.test(id) && Number(id) <= 2147483647;
 
-export function registraGestioneEventi(router, { db=pool, salvaCopertina=publishManualEventImage, cercaRegionali=registraImmaginiRegionali, cercaSpettacoli=searchEventImages }={}) {
+export function registraGestioneEventi(router, { db=pool, salvaCopertina=publishManualEventImage, cercaRegionali=registraImmaginiRegionali, cercaSpettacoli=searchEventImages, cercaEsterne=cercaCopertineEsterne }={}) {
     router.get('/catalogo', async (_req,res,next)=>{
         try {
             const {rows}=await db.query(`
@@ -100,6 +101,14 @@ export function registraGestioneEventi(router, { db=pool, salvaCopertina=publish
             `,[id])).rows;
             let candidate=await leggiCandidate();
             let avviso=null;
+            const pagine=new Map();
+            async function cercaPagine(originale) {
+                const esito=await cercaEsterne(db,evento,{originale});
+                for(const pagina of esito.pagine) pagine.set(pagina.url,pagina);
+                if(esito.avviso) avviso=esito.avviso;
+                candidate=await leggiCandidate();
+            }
+            if(!candidate.length) await cercaPagine(true);
             if(!candidate.length){
                 await cercaRegionali(db,{eventId:id});
                 candidate=await leggiCandidate();
@@ -115,7 +124,8 @@ export function registraGestioneEventi(router, { db=pool, salvaCopertina=publish
                 }
                 candidate=await leggiCandidate();
             }
-            return res.json({success:true,candidate,avviso,
+            if(!candidate.length) await cercaPagine(false);
+            return res.json({success:true,candidate,avviso,pagine_web:[...pagine.values()],
                 pubblicazione_abilitata:process.env.EVENT_IMAGE_REMOTE_PUBLISH_ENABLED==='true'});
         } catch(error){return next(error);}
     });

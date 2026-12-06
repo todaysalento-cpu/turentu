@@ -23,7 +23,7 @@ function isPublicIP(address) {
   }
 }
 
-const network = createEventImageNetwork();
+const networks = new Map();
 
 async function downloadImage(url, domain) {
   const parsed = new URL(url);
@@ -189,7 +189,10 @@ export async function downloadCandidateImage(
     );
   }
 
-  await network.checkImageAccess(candidate.immagine_originale_url, "Turentu-EventImages/1.0");
+  if (!networks.has(candidate.dominio)) {
+    networks.set(candidate.dominio,createEventImageNetwork({domains:new Set([candidate.dominio])}));
+  }
+  await networks.get(candidate.dominio).checkImageAccess(candidate.immagine_originale_url, "Turentu-EventImages/1.0");
 
   return downloadImage(
     candidate.immagine_originale_url,

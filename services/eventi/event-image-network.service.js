@@ -12,12 +12,12 @@ const ALLOWED_DOMAINS = new Set([
   'www.pugliaculture.it'
 ]);
 
-function validateUrl(value) {
+function validateUrl(value, domains) {
   const url = new URL(value);
 
   if (
     url.protocol !== 'https:' ||
-    !ALLOWED_DOMAINS.has(url.hostname) ||
+    !domains.has(url.hostname) ||
     url.username ||
     url.password ||
     url.port
@@ -64,8 +64,8 @@ async function resolvePublicIP(hostname) {
   }
 }
 
-async function readText(value, robots = false) {
-  const url = validateUrl(value);
+async function readText(value, robots, domains) {
+  const url = validateUrl(value, domains);
   const address = await resolvePublicIP(url.hostname);
 
   return new Promise((resolve, reject) => {
@@ -158,7 +158,7 @@ async function readText(value, robots = false) {
   });
 }
 
-export function createEventImageNetwork() {
+export function createEventImageNetwork({domains=ALLOWED_DOMAINS}={}) {
   const robotsCache = new Map();
   const pageCache = new Map();
   const lastRequest = new Map();
@@ -188,7 +188,8 @@ export function createEventImageNetwork() {
 
       const text = await readText(
         robotsUrl,
-        true
+        true,
+        domains
       );
 
       robotsCache.set(
@@ -201,7 +202,7 @@ export function createEventImageNetwork() {
   }
 
   async function readPage(value) {
-    const url = validateUrl(value);
+    const url = validateUrl(value, domains);
     url.hash = '';
 
     const key = url.href;
@@ -229,7 +230,7 @@ export function createEventImageNetwork() {
       Math.max(2000, crawlDelay * 1000)
     );
 
-    const html = await readText(key);
+    const html = await readText(key, false, domains);
 
     pageCache.set(key, html);
 
@@ -237,7 +238,7 @@ export function createEventImageNetwork() {
   }
 
   async function checkImageAccess(value, userAgent = USER_AGENT) {
-    const url = validateUrl(value);
+    const url = validateUrl(value, domains);
     const robots = await getRobots(url);
     if (robots.isAllowed(url.href, userAgent) !== true) throw new Error("Immagine non consentita da robots.txt");
     const delay = Number(robots.getCrawlDelay(userAgent) || 0);

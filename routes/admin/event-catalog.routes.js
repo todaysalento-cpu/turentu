@@ -97,23 +97,26 @@ export function registraGestioneEventi(router, { db=pool, salvaCopertina=publish
             const leggiCandidate=async()=> (await db.query(`
                 SELECT c.id,c.titolo_immagine,c.pagina_url,c.immagine_originale_url,
                        s.nome AS fonte,s.licenza,c.confidenza,
+                       (c.note IS NOT DISTINCT FROM 'FOTO_PRODUZIONE') AS foto_produzione,
                        (COALESCE(s.download_abilitato,FALSE) AND s.verificato_il IS NOT NULL
                          AND NULLIF(TRIM(s.licenza),'') IS NOT NULL) AS fonte_autorizzata
                 FROM public.event_image_candidates c
                 LEFT JOIN public.event_image_sources s ON s.id=c.source_id
                 WHERE c.evento_id=$1 AND c.stato IN ('pending','approved')
-                ORDER BY fonte_autorizzata DESC,c.confidenza DESC NULLS LAST,c.id DESC LIMIT 20
+                ORDER BY fonte_autorizzata DESC,foto_produzione ASC,c.confidenza DESC NULLS LAST,c.id DESC LIMIT 20
             `,[id])).rows;
             let candidate=await leggiCandidate();
             const pubblicazioneAbilitata=process.env.EVENT_IMAGE_REMOTE_PUBLISH_ENABLED==='true';
             const haImportabili=()=>candidate.some(copertina=>copertina.fonte_autorizzata);
             let avviso=null;
             const pagine=new Map();
-            async function cercaPagine(originale) {
-                const esito=await cercaEsterne(db,evento,{originale});
+            let crediti=[];
+            async function cercaPagine(originale,produzione=false) {
+                const esito=await cercaEsterne(db,evento,{originale,produzione,crediti});
+                if(originale) crediti=esito.crediti??[];
                 for(const pagina of esito.pagine) {
                     const precedente=pagine.get(pagina.url);
-                    if(!precedente||precedente.stato!=='LOCANDINA_TROVATA') pagine.set(pagina.url,pagina);
+                    if(!precedente||!['LOCANDINA_TROVATA','FOTO_PRODUZIONE_TROVATA'].includes(precedente.stato)) pagine.set(pagina.url,pagina);
                 }
                 if(esito.avviso) avviso=esito.avviso;
                 candidate=await leggiCandidate();
@@ -135,6 +138,7 @@ export function registraGestioneEventi(router, { db=pool, salvaCopertina=publish
                 candidate=await leggiCandidate();
             }
             if(!haImportabili()) await cercaPagine(false);
+            if(!haImportabili()&&crediti.length>=2) await cercaPagine(false,true);
             return res.json({success:true,candidate,avviso,pagine_web:[...pagine.values()],
                 candidata_consigliata_id:pubblicazioneAbilitata?(candidate.find(copertina=>copertina.fonte_autorizzata)?.id??null):null,
                 pubblicazione_abilitata:pubblicazioneAbilitata});

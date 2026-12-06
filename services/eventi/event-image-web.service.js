@@ -22,6 +22,59 @@ function eventiJson(value) {
     ];
 }
 
+
+function titoloProduzione(testo, evento) {
+    return normalizza(testo.split(/\s+[·|–—-]\s+/u)[0])===normalizza(evento.titolo);
+}
+
+function corpoCrediti($) {
+    const corpo=$('body').clone();
+    corpo.find('nav,header,footer,aside,script,style,noscript').remove();
+    corpo.find('br,p,li,div,h1,h2,h3').after('\n');
+    return corpo.text();
+}
+
+export function creditiSpettacolo(html,event) {
+    const $=load(html);
+    if(!titoloProduzione($('h1').first().text(),event)) return [];
+    const nomi=new Set();
+    for(const [,riga] of corpoCrediti($).matchAll(/^[ \t]*(?:di e con|con|cast\s*:|regia\s+(?:di\s+)?)[ \t]+([^\n]{3,220})$/gimu)){
+        for(const [nome] of riga.matchAll(/\p{Lu}[\p{L}'’.-]+(?:[ \t]+\p{Lu}[\p{L}'’.-]+){1,2}/gu)){
+            nomi.add(nome);
+        }
+    }
+    return [...nomi].slice(0,12);
+}
+
+function paginaProduzione(url) {
+    return /\/(?:produzioni?|productions?|production|produzione-teatrale)\//i.test(url.pathname);
+}
+
+export function immaginiProduzione(html,pagina,event,crediti) {
+    if(!paginaProduzione(pagina)||crediti.length<2) return new Map();
+    const $=load(html);
+    if(!titoloProduzione($('h1').first().text(),event)) return new Map();
+    const testo=' '+normalizza(corpoCrediti($))+' ';
+    if(new Set(crediti.map(normalizza).filter(nome=>nome&&testo.includes(' '+nome+' '))).size<2) return new Map();
+    const immagini=new Map();
+    const titolo=normalizza(event.titolo);
+    const valori=$('main img, article img, [role="main"] img, .gallery img').toArray()
+        .filter(img=>normalizza($(img).attr('alt')).includes(titolo))
+        .flatMap(img=>[$(img).attr('data-src'),$(img).attr('src')]);
+    valori.push($('meta[property="og:image"]').first().attr('content'));
+    for(const valore of valori){
+        const url=paginaHttps(valore,pagina.href);
+        if(!url||url.hostname!==pagina.hostname) continue;
+        let nome;
+        try {nome=normalizza(decodeURIComponent(url.pathname.split('/').at(-1)));}
+        catch {continue;}
+        if(!(' '+nome+' ').includes(' '+titolo+' ')) continue;
+        if(/\b(?:20\d{2} \d{1,2} \d{1,2}|\d{1,2} \d{1,2} 20\d{2}|20\d{6})\b/u.test(nome)) continue;
+        immagini.set(url.href,65);
+    }
+    return immagini;
+}
+
 export function immaginiCopertina(html,pagina,event,originale=false) {
     const $=load(html);
     const titolo=normalizza(event.titolo);
@@ -63,10 +116,11 @@ export function immaginiCopertina(html,pagina,event,originale=false) {
     return candidati;
 }
 
-async function pagineBrave(event,key,fetchWeb) {
+async function pagineBrave(event,key,fetchWeb,crediti) {
     const url=new URL('https://api.search.brave.com/res/v1/web/search');
     const data=giorno.format(new Date(event.data_inizio));
-    const query=[event.titolo,event.citta,event.luogo_nome,data.slice(0,4),'evento locandina']
+    const termini=crediti ? [event.titolo,...crediti.slice(0,3),'produzione teatro compagnia'] : [event.titolo,event.citta,event.luogo_nome,data.slice(0,4),'evento locandina'];
+    const query=termini
         .filter(Boolean).join(' ').slice(0,450).split(/\s+/).slice(0,65).join(' ');
     url.search=new URLSearchParams({q:query,count:'6',country:'IT',search_lang:'it'});
     const response=await fetchWeb(url,{headers:{Accept:'application/json','X-Subscription-Token':key},
@@ -76,9 +130,10 @@ async function pagineBrave(event,key,fetchWeb) {
     return Array.isArray(risultato.web?.results)?risultato.web.results.slice(0,6):[];
 }
 
-export async function cercaCopertineEsterne(db,event,{originale=false,
+export async function cercaCopertineEsterne(db,event,{originale=false,produzione=false,crediti=[],
     key=process.env.BRAVE_SEARCH_API_KEY,fetchWeb=fetch,network=createEventImageNetwork}={}) {
     let risultati;
+    let creditiOriginali=[];
     if(originale){
         const {rows:[riga]}=await db.query(`
             SELECT e.descrizione FROM public.eventi e WHERE e.id=$1 AND EXISTS (
@@ -90,13 +145,13 @@ export async function cercaCopertineEsterne(db,event,{originale=false,
         risultati=pagina?[{url:pagina,titolo:event.titolo}]:[];
     }else{
         if(!key) return {pagine:[],avviso:'Configura BRAVE_SEARCH_API_KEY per estendere la ricerca al web.'};
-        try {risultati=await pagineBrave(event,key,fetchWeb);}
+        try {risultati=await pagineBrave(event,key,fetchWeb,produzione?crediti:null);}
         catch {return {pagine:[],avviso:'La ricerca web non è disponibile. Riprova tra poco.'};}
     }
     const pagine=new Map();
     for(const risultato of risultati){
         const url=paginaHttps(risultato.url);
-        if(url&&!pagine.has(url.href)) pagine.set(url.href,{
+        if(url&&(!produzione||paginaProduzione(url))&&!pagine.has(url.href)) pagine.set(url.href,{
             url:url.href,titolo:String(risultato.title??risultato.titolo??url.hostname).slice(0,180)
         });
     }
@@ -133,21 +188,22 @@ export async function cercaCopertineEsterne(db,event,{originale=false,
         let html;
         try {html=await lettore.readPage(url.href);}
         catch {pagina.stato='PAGINA_NON_LEGGIBILE';return;}
-        const immagini=immaginiCopertina(html,url,event,originale);
-        pagina.stato=immagini.size?'LOCANDINA_TROVATA':'NESSUNA_LOCANDINA_VERIFICATA';
+        if(originale) creditiOriginali=creditiSpettacolo(html,event);
+        const immagini=produzione?immaginiProduzione(html,url,event,crediti):immaginiCopertina(html,url,event,originale);
+        pagina.stato=immagini.size?(produzione?'FOTO_PRODUZIONE_TROVATA':'LOCANDINA_TROVATA'):'NESSUNA_LOCANDINA_VERIFICATA';
         for(const [immagine,confidenza] of immagini){
             await db.query(`
                 INSERT INTO public.event_image_candidates
-                  (evento_id,source_id,titolo_immagine,pagina_url,immagine_originale_url,confidenza,stato,diritti_verificati)
-                SELECT e.id,s.id,$3,$4,$5,$6,'pending',false
+                  (evento_id,source_id,titolo_immagine,pagina_url,immagine_originale_url,confidenza,stato,diritti_verificati,note)
+                SELECT e.id,s.id,$3,$4,$5,$6,'pending',false,$7
                 FROM public.eventi e CROSS JOIN public.event_image_sources s
                 WHERE e.id=$1 AND e.stato IN ('in_attesa','approvato')
                   AND NULLIF(TRIM(e.immagine_url),'') IS NULL
                   AND s.id=$2 AND s.ricerca_abilitata
                   AND NULLIF(TRIM(s.condizioni_utilizzo),'') IS NOT NULL
                 ON CONFLICT (evento_id,immagine_originale_url) DO NOTHING
-            `,[event.id,fonti.get(url.hostname).id,event.titolo,url.href,immagine,confidenza]);
+            `,[event.id,fonti.get(url.hostname).id,event.titolo,url.href,immagine,confidenza,produzione?'FOTO_PRODUZIONE':null]);
         }
     }));
-    return {pagine:[...pagine.values()],avviso:null};
+    return {pagine:[...pagine.values()],avviso:null,crediti:creditiOriginali};
 }

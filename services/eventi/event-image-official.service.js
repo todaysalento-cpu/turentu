@@ -37,6 +37,9 @@ export function hostCopertinaAutorizzato(immagine,pagina,sorgente) {
     const scheda=urlPubblico(pagina);
     if(!url) return null;
     if(url.hostname===sorgente) return url.hostname;
+    if(sorgente==='www.foggiareporter.it'&&scheda?.hostname===sorgente&&
+        url.hostname==='cdn26.webmaster360.it'&&!url.search&&
+        /^\/\d{4}\/(?:0[1-9]|1[0-2])\/covers\/[a-z\d_-]+\.(?:webp|jpe?g|png)$/iu.test(url.pathname)) return url.hostname;
     if(scheda?.hostname===sorgente&&/^i[0-3]\.wp\.com$/u.test(url.hostname)&&
         url.pathname.startsWith('/'+sorgente+'/wp-content/uploads/')&&
         /^\/[a-z0-9.-]+\/wp-content\/uploads\/(?:[a-z0-9_-]+\/)*[a-z0-9_.%-]+\.(?:webp|jpe?g|png)$/iu.test(url.pathname)&&

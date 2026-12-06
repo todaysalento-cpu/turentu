@@ -144,17 +144,22 @@ export function immaginiCopertina(html,pagina,event,originale=false) {
     }
     const titoloBreve=normalizza(partiTitolo(event.titolo)[0]);
     const articolo=$('article').first();
+    articolo.find('aside,nav,footer,script,style').remove();
     if(!candidati.size&&!metadatiEvento&&titoloBreve.length>=8&&titoloBreve.includes(' ')&&comune&&articolo.length){
         const [anno,mese,giornoEvento]=data.split('-');
         const corpo=' '+normalizza(articolo.text())+' ';
-        const publication=$('meta[property="article:published_time"]').attr('content')??'';
+        const pubblicazione=$('meta[property="article:published_time"]').attr('content')??articolo.find('time[datetime]').first().attr('datetime')??'';
         const dataTesto=new RegExp('\\b0?'+Number(giornoEvento)+' '+mesiItaliani[Number(mese)-1]+' '+anno+'\\b','u');
         const dataConAnnoArticolo=new RegExp('\\b0?'+Number(giornoEvento)+' '+mesiItaliani[Number(mese)-1]+'\\b(?! \\d{4})','u');
         if(corpo.includes(' '+titoloBreve+' ')&&corpo.includes(' '+comune+' ')&&
-            (dataTesto.test(corpo)||(publication.startsWith(anno+'-'+mese+'-')&&dataConAnnoArticolo.test(corpo)))){
+            (dataTesto.test(corpo)||(pubblicazione.startsWith(anno+'-'+mese+'-')&&dataConAnnoArticolo.test(corpo)))){
             const immagine=paginaHttps($('meta[property="og:image"]').first().attr('content'),pagina.href);
-            if(immagine&&(' '+normalizza(immagine.pathname.split('/').at(-1))+' ').includes(' '+titoloBreve+' ')){
-                aggiungi(immagine.href,72);
+            if(immagine){
+                const nome=normalizza(immagine.pathname.split('/').at(-1));
+                const titoloNelFile=(' '+nome+' ').includes(' '+titoloBreve+' ');
+                const titoloNelSommario=articolo.find('h1,h2,p').slice(0,6).toArray().some(nodo=>
+                    (' '+normalizza($(nodo).text())+' ').includes(' '+titoloBreve+' '));
+                if(titoloNelFile||titoloNelSommario) aggiungi(immagine.href,titoloNelFile?72:62);
             }
         }
     }

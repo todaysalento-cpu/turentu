@@ -10,7 +10,9 @@ const TIMEOUT = 15000;
 const ALLOWED_TYPES = new Set([
   'image/jpeg',
   'image/png',
-  'image/webp'
+  'image/webp',
+  'image/avif',
+  'image/gif'
 ]);
 
 function isPublicIP(address) {
@@ -24,6 +26,13 @@ function isPublicIP(address) {
 }
 
 const networks = new Map();
+
+const REGIONAL_DOMAIN = 'api-gw.ect.regione.puglia.it';
+
+export function formatoRispostaCopertina(type, domain) {
+  return ALLOWED_TYPES.has(type) ||
+    (domain === REGIONAL_DOMAIN && (type === 'application/octet-stream' || type === ''));
+}
 
 async function downloadImage(url, domain) {
   const parsed = new URL(url);
@@ -67,7 +76,7 @@ async function downloadImage(url, domain) {
 
       headers: {
         'User-Agent': 'Turentu-EventImages/1.0',
-        'Accept': 'image/jpeg,image/png,image/webp',
+        'Accept': 'image/jpeg,image/png,image/webp,image/avif,image/gif',
         'Accept-Encoding': 'identity'
       }
 
@@ -86,9 +95,9 @@ async function downloadImage(url, domain) {
         res.headers['content-type'] || ''
       ).split(';')[0].trim().toLowerCase();
 
-      if (!ALLOWED_TYPES.has(type)) {
+      if (!formatoRispostaCopertina(type, domain)) {
         res.destroy();
-        reject(new Error('Formato non consentito'));
+        reject(new Error('Formato HTTP non consentito: '+(type||'assente').slice(0,100)));
         return;
       }
 

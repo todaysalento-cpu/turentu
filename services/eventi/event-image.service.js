@@ -4,7 +4,7 @@ import { cloudinary } from '../cloudinary.js';
 
 const MAX_INPUT = 10 * 1024 * 1024;
 const MAX_OUTPUT = 150 * 1024;
-const FORMATS = new Set(['jpeg', 'png', 'webp']);
+const FORMATS = new Set(['jpeg', 'png', 'webp', 'gif']);
 
 export async function optimizeEventImage(input) {
   if (!Buffer.isBuffer(input)) {
@@ -20,10 +20,19 @@ export async function optimizeEventImage(input) {
     failOn: 'error'
   };
 
-  const metadata = await sharp(input, options).metadata();
+  let metadata;
+  try {
+    metadata = await sharp(input, options).metadata();
+  } catch (error) {
+    if (/unsupported image format|corrupt header|premature end/i.test(error.message)) {
+      throw new Error('Formato immagine non riconosciuto nei dati scaricati', {cause:error});
+    }
+    throw error;
+  }
 
-  if (!FORMATS.has(metadata.format)) {
-    throw new Error('Formato immagine non supportato');
+  const avif = metadata.format === 'heif' && metadata.compression === 'av1';
+  if (!FORMATS.has(metadata.format) && !avif) {
+    throw new Error('Formato immagine non supportato: '+metadata.format);
   }
 
   if ((metadata.pages || 1) > 1) {

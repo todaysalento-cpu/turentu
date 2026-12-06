@@ -1,4 +1,5 @@
 import { load } from 'cheerio';
+import {leggiCartelloneTeatroRoma,teatroRomaCalendario,teatroRomaHost} from './teatro-di-roma-calendar.js';
 import { createEventImageNetwork } from '../event-image-network.service.js';
 
 const detailPath = /\/(?:event[io]?|events|appuntamenti|concert[io]|spettacol[io]|sagr[ae])\/[^/]+/iu;
@@ -41,6 +42,10 @@ function cover(value, page) {
 
 function samplePage(html, page, fallbackTitle) {
     const $ = load(html);
+    if (teatroRomaHost(page.hostname)) {
+        const cartellone = leggiCartelloneTeatroRoma($,page,cover);
+        if (cartellone.length) return cartellone;
+    }
     const records = [];
     for (const script of $('script[type="application/ld+json"]').toArray().slice(0, 20)) {
         try { collectEvents(JSON.parse($(script).text()), records); }
@@ -120,21 +125,21 @@ function relevance(keywords, values) {
         topics.some(topic => topic.includes(word) && topic.some(alias => words.has(alias)))).length / keywords.length;
 }
 
-function evaluate(events, pages, keywords) {
+function evaluate(events, pages, keywords, limite=10) {
     const today = new Date().toISOString().slice(0,10);
     const ranked = [...events.values()].map(event => {
         const date = new Date(event.data);
         const month = new Intl.DateTimeFormat('it-IT',{month:'long',timeZone:'Europe/Rome'}).format(date);
         const score = relevance(keywords,[event.titolo,event.comune,event.sede,event.tema,new URL(event.url).pathname,month]);
-        return {event,score,future:event.data.slice(0,10) >= today};
+        return {event,score,future:(event.dataFine ?? event.data).slice(0,10) >= today};
     }).sort((a,b) => Number(b.future)-Number(a.future) || b.score-a.score ||
         Number(Boolean(b.event.immagine))-Number(Boolean(a.event.immagine)));
-    const sample = ranked.slice(0, 10).map(({event}) => event);
+    const sample = ranked.slice(0, limite).map(({event}) => event);
     const count = predicate => sample.filter(predicate).length;
     const immagini = count(event => event.immagine);
     const completi = count(event => event.comune && event.sede && /T\d{2}:\d{2}/u.test(event.data));
     const strutturati = count(event => event.strutturato);
-    const pertinenti = ranked.slice(0,10).filter(item => item.score >= 0.6).length;
+    const pertinenti = ranked.slice(0,limite).filter(item => item.score >= 0.6).length;
     return {
         schede: sample,
         analizzate: sample.length,
@@ -183,12 +188,13 @@ async function sampleSource(reader, queue, keywords) {
 }
 
 export async function leggiFonteWebSalvata(dominio, urls, {network=createEventImageNetwork}={}) {
-    const pages = urls.slice(0,3).map(url => publicUrl(url))
+    const indirizzi = teatroRomaHost(dominio) ? [...new Set([teatroRomaCalendario,...urls])] : urls;
+    const pages = indirizzi.slice(0,3).map(url => publicUrl(url))
         .filter(page => page && normalizeHost(page.hostname)===normalizeHost(dominio));
     const reader = network({domains:new Set(pages.map(page => page.hostname)),maxPageCrawlDelay:8});
     const {sample,pages:esiti} = await sampleSource(reader,pages.map(page => [page.href,'']),[]);
     if (!esiti.some(pagina => pagina.leggibile)) throw new Error('FONTE_WEB_NON_LEGGIBILE');
-    return evaluate(sample,esiti,[]).schede;
+    return evaluate(sample,esiti,[],teatroRomaHost(dominio)?20:10).schede;
 }
 
 async function searchBrave(query, key, fetchWeb) {
@@ -247,9 +253,13 @@ export async function discoverEventSources(query, { db, key, fetchWeb = fetch,
         return {domain,hits:ranked.slice(0,2),score:ranked[0][1].score+0.35*Number(ranked[0][1].agenda)};
     }).sort((a,b) => Number(known.has(a.domain))-Number(known.has(b.domain)) || b.score-a.score).slice(0,18);
     const hosts = new Set(candidates.flatMap(candidate => candidate.hits.map(([url]) => new URL(url).hostname)));
+    if (candidates.some(({domain}) => teatroRomaHost(domain))) hosts.add(new URL(teatroRomaCalendario).hostname);
     const reader = network({ domains:hosts, maxPageCrawlDelay:8 });
     const sources = await Promise.all(candidates.map(async ({domain,hits}) => {
         const queue = hits.map(([url,hit]) => [url,hit.title]);
+        if (teatroRomaHost(domain) && !queue.some(([url]) => url===teatroRomaCalendario)) {
+            queue.unshift([teatroRomaCalendario,'Calendario Teatro di Roma']);
+        }
         const dominio = known.get(domain)?.dominio ?? new URL(queue[0][0]).hostname;
         const {sample,pages} = await sampleSource(reader,queue,keywords);
         const quality = evaluate(sample,pages,keywords);

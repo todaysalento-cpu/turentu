@@ -145,6 +145,52 @@ function evaluate(events, pages, keywords) {
     };
 }
 
+async function sampleSource(reader, queue, keywords) {
+    const sample = new Map();
+    const pages = [];
+    const seen = new Set(queue.map(([url]) => url));
+    for (const [url, title] of queue) {
+        try {
+            const html = await reader.readPage(url);
+            const page = new URL(url);
+            const events = samplePage(html, page, title);
+            for (const event of events) {
+                const identity = normalize(event.titolo) + '|' + event.data + '|' + normalize(event.comune || event.sede);
+                if (!sample.has(identity) || !sample.get(identity).immagine) sample.set(identity, event);
+            }
+            if (queue.length < 3) {
+                const $ = load(html);
+                const eventLinks = $('main a[href], article a[href], [role="main"] a[href]').toArray();
+                const links = [...events.map(event => [event.url, event.titolo]),
+                    ...eventLinks.slice(0, 150).map(node => [$(node).attr('href'), $(node).text()])];
+                links.sort((a,b) => relevance(keywords,b)-relevance(keywords,a));
+                for (const [href, label] of links) {
+                    const detail = publicUrl(href, page);
+                    if (!detail || detail.hostname !== page.hostname || seen.has(detail.href) ||
+                        (!detailPath.test(detail.pathname) &&
+                         (!keywords.length || label.trim().length < 8 || relevance(keywords,[label,detail.pathname]) < 0.6))) continue;
+                    seen.add(detail.href);
+                    queue.push([detail.href, label.trim().slice(0, 180)]);
+                    if (queue.length === 3) break;
+                }
+            }
+            pages.push({ url, leggibile: true });
+        } catch {
+            pages.push({ url, leggibile: false });
+        }
+    }
+    return {sample,pages};
+}
+
+export async function leggiFonteWebSalvata(dominio, urls, {network=createEventImageNetwork}={}) {
+    const pages = urls.slice(0,3).map(url => publicUrl(url))
+        .filter(page => page && normalizeHost(page.hostname)===normalizeHost(dominio));
+    const reader = network({domains:new Set(pages.map(page => page.hostname)),maxPageCrawlDelay:8});
+    const {sample,pages:esiti} = await sampleSource(reader,pages.map(page => [page.href,'']),[]);
+    if (!esiti.some(pagina => pagina.leggibile)) throw new Error('FONTE_WEB_NON_LEGGIBILE');
+    return evaluate(sample,esiti,[]).schede;
+}
+
 async function searchBrave(query, key, fetchWeb) {
     const searchUrl = new URL('https://api.search.brave.com/res/v1/web/search');
     searchUrl.search = new URLSearchParams({ q: query, count: '20', country: 'IT', search_lang: 'it' });
@@ -185,13 +231,15 @@ export async function discoverEventSources(query, { db, key, fetchWeb = fetch,
     if (!groups.size) return [];
     const domains = [...groups.keys()].flatMap(domain => [domain,'www.'+domain]);
     const { rows } = await db.query(
-        'SELECT dominio, (download_abilitato AND verificato_il IS NOT NULL AND NULLIF(TRIM(licenza), \'\') IS NOT NULL) AS riuso_verificato FROM public.event_image_sources WHERE dominio=ANY($1::text[])',
+        'SELECT dominio, pagine_anteprima_eventi, (download_abilitato AND verificato_il IS NOT NULL AND NULLIF(TRIM(licenza), \'\') IS NOT NULL) AS riuso_verificato FROM public.event_image_sources WHERE dominio=ANY($1::text[])',
         [domains]
     );
     const known = new Map();
     for (const row of rows) {
         const domain = normalizeHost(row.dominio);
-        if (!known.has(domain) || row.riuso_verificato) known.set(domain,row);
+        const previous = known.get(domain);
+        if (!previous || row.pagine_anteprima_eventi?.length && !previous.pagine_anteprima_eventi?.length ||
+            row.riuso_verificato && !previous.pagine_anteprima_eventi?.length) known.set(domain,row);
     }
     const candidates = [...groups].map(([domain,hits]) => {
         const ranked = [...hits].sort((a,b) =>
@@ -201,44 +249,12 @@ export async function discoverEventSources(query, { db, key, fetchWeb = fetch,
     const hosts = new Set(candidates.flatMap(candidate => candidate.hits.map(([url]) => new URL(url).hostname)));
     const reader = network({ domains:hosts, maxPageCrawlDelay:8 });
     const sources = await Promise.all(candidates.map(async ({domain,hits}) => {
-        const sample = new Map();
-        const pages = [];
         const queue = hits.map(([url,hit]) => [url,hit.title]);
         const dominio = known.get(domain)?.dominio ?? new URL(queue[0][0]).hostname;
-        const seen = new Set(queue.map(([url]) => url));
-        for (const [url, title] of queue) {
-            try {
-                const html = await reader.readPage(url);
-                const page = new URL(url);
-                const events = samplePage(html, page, title);
-                for (const event of events) {
-                    const identity = normalize(event.titolo) + '|' + event.data + '|' + normalize(event.comune || event.sede);
-                    if (!sample.has(identity) || !sample.get(identity).immagine) sample.set(identity, event);
-                }
-                if (queue.length < 3) {
-                    const $ = load(html);
-                    const eventLinks = $('main a[href], article a[href], [role="main"] a[href]').toArray();
-                    const links = [...events.map(event => [event.url, event.titolo]),
-                        ...eventLinks.slice(0, 150).map(node => [$(node).attr('href'), $(node).text()])];
-                    links.sort((a,b) => relevance(keywords,b)-relevance(keywords,a));
-                    for (const [href, label] of links) {
-                        const detail = publicUrl(href, page);
-                        if (!detail || detail.hostname !== page.hostname || seen.has(detail.href) ||
-                            (!detailPath.test(detail.pathname) &&
-                             (!keywords.length || label.trim().length < 8 || relevance(keywords,[label,detail.pathname]) < 0.6))) continue;
-                        seen.add(detail.href);
-                        queue.push([detail.href, label.trim().slice(0, 180)]);
-                        if (queue.length === 3) break;
-                    }
-                }
-                pages.push({ url, leggibile: true });
-            } catch {
-                pages.push({ url, leggibile: false });
-            }
-        }
+        const {sample,pages} = await sampleSource(reader,queue,keywords);
         const quality = evaluate(sample,pages,keywords);
         return {dominio,censita:known.has(domain),riuso_verificato:Boolean(known.get(domain)?.riuso_verificato),
-            ricorrente:quality.pertinenti>=2, ...quality};
+            ricorrente:quality.pertinenti>=2, anteprima_salvata:Boolean(known.get(domain)?.pagine_anteprima_eventi?.length), ...quality};
     }));
     return sources.sort((a,b) => Number(Boolean(b.pertinenti))-Number(Boolean(a.pertinenti)) ||
         Number(a.censita)-Number(b.censita) || Number(b.ricorrente)-Number(a.ricorrente) ||

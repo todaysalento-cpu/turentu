@@ -28,7 +28,7 @@ export function preparaEventoDiscovery(evento, now=Date.now()) {
     }
     if (!inizio) mancanti.push('orario');
     else if (Date.parse(inizio)<=now) mancanti.push('evento già iniziato');
-    if (mancanti.length) return {mancanti};
+    if (mancanti.length) return {mancanti,giorno,ora,inizio};
 
     const normalizza = valore => valore.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase()
         .replace(/[^\p{L}\p{N}]+/gu,' ').trim();

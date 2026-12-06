@@ -1,8 +1,8 @@
-import {createHmac} from 'node:crypto';
+import {createHash,createHmac} from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import {JWT_SECRET} from '../../config/security.js';
 import {preparaEventoDiscovery} from '../../services/eventi/sources/event-discovery-import.js';
-import {discoverEventSources} from '../../services/eventi/sources/event-source-discovery.js';
+import {discoverEventSources,leggiFonteWebSalvata} from '../../services/eventi/sources/event-source-discovery.js';
 import {pool} from '../../db/db.js';
 import {candidatoImportabile,importaEventiFonte} from '../../services/eventi/event-tacco-di-bacco-import.service.js';
 import { registraGestioneEventi } from './event-catalog.routes.js';
@@ -14,6 +14,62 @@ registraGestioneEventi(router);
 const cache = new Map();
 const chiaveDiscovery = createHmac('sha256',JWT_SECRET).update('admin-event-discovery-import').digest();
 let ricercaFontiInCorso = false;
+const idFonteWeb = /^web-([a-z0-9.-]{1,253})$/u;
+
+async function anteprimaFonte(fonte) {
+    const dominio=fonte.match(idFonteWeb)?.[1];
+    if(!dominio) return leggiAnteprimaEventi(fonte);
+    const {rows:[riga]}=await pool.query(
+        'SELECT pagine_anteprima_eventi FROM public.event_image_sources WHERE dominio=$1',[dominio]
+    );
+    if(!riga?.pagine_anteprima_eventi?.length) return null;
+    const schede=await leggiFonteWebSalvata(dominio,riga.pagine_anteprima_eventi);
+    const candidati=schede.flatMap(evento=>{
+        const {mancanti,candidato,giorno,ora,inizio}=preparaEventoDiscovery(evento);
+        if(candidato) return [{...candidato,esito:'CANDIDATO',dati_da_verificare:[]}];
+        if(mancanti.includes('evento già iniziato')) return [];
+        const ref=createHash('sha256').update(JSON.stringify([evento.url,evento.titolo,evento.data])).digest('hex');
+        return [{...evento,ref,giorno:giorno??evento.data.slice(0,10),ora,inizio,
+            esito:'DA_VERIFICARE',dati_da_verificare:mancanti}];
+    });
+    return {sorgente:fonte,candidati,totale_candidati:candidati.length};
+}
+
+router.get('/discovery/fonti',async (req,res,next)=>{
+    try {
+        const {rows}=await pool.query(
+            'SELECT dominio,nome FROM public.event_image_sources WHERE cardinality(pagine_anteprima_eventi)>0 ORDER BY nome,dominio'
+        );
+        res.set('Cache-Control','private, no-store');
+        return res.json({fonti:rows.map(fonte=>({id:'web-'+fonte.dominio,label:fonte.nome||fonte.dominio}))});
+    } catch(error) { return next(error); }
+});
+
+router.post('/discovery/fonti',async (req,res,next)=>{
+    const token=req.body?.fonte;
+    if(typeof token!=='string'||!token.length||token.length>18000){
+        return res.status(400).json({message:'Fonte non valida.'});
+    }
+    let fonte;
+    try {
+        ({fonte}=jwt.verify(token,chiaveDiscovery,{
+            algorithms:['HS256'],subject:String(req.user.id),audience:'salva-fonte-web'
+        }));
+    } catch {
+        return res.status(409).json({message:'Risultato scaduto o non valido. Ripeti la ricerca.'});
+    }
+    try {
+        await pool.query(
+            'INSERT INTO public.event_image_sources(nome,dominio,pagine_anteprima_eventi) VALUES ($1,$1,$2::text[]) '+
+            'ON CONFLICT (dominio) DO UPDATE SET pagine_anteprima_eventi=EXCLUDED.pagine_anteprima_eventi',
+            [fonte.dominio,fonte.pagine]
+        );
+        const id='web-'+fonte.dominio;
+        cache.delete(id);
+        return res.json({success:true,id});
+    } catch(error) { return next(error); }
+});
+
 
 router.post('/discovery',async (req,res,next)=>{
     const query=typeof req.body?.query==='string'?req.body.query.trim():'';
@@ -27,6 +83,10 @@ router.post('/discovery',async (req,res,next)=>{
         const fonti=await discoverEventSources(query,{db:pool,key});
         const subject=String(req.user.id);
         for (const fonte of fonti) {
+            const pagine=fonte.pagine.filter(pagina=>pagina.leggibile&&pagina.url.length<=2048).map(pagina=>pagina.url);
+            fonte.salvataggio=pagine.length?jwt.sign({fonte:{dominio:fonte.dominio,pagine}},chiaveDiscovery,{
+                algorithm:'HS256',expiresIn:'30m',subject,audience:'salva-fonte-web'
+            }):null;
             fonte.schede=fonte.schede.map(evento=>{
                 const {mancanti,candidato}=preparaEventoDiscovery(evento);
                 const selezione=candidato?jwt.sign({candidato},chiaveDiscovery,{
@@ -75,15 +135,19 @@ router.post('/discovery/importa',async (req,res,next)=>{
 
 router.get('/anteprima/:fonte',async (req,res)=>{
     const {fonte}=req.params;
-    if(!fonteAnteprimaDisponibile(fonte)) return res.status(404).json({message:'Fonte non disponibile.'});
+    if(!fonteAnteprimaDisponibile(fonte)&&!idFonteWeb.test(fonte)) return res.status(404).json({message:'Fonte non disponibile.'});
     res.set('Cache-Control','private, no-store');
     try {
         let richiesta=cache.get(fonte);
         if(!richiesta||richiesta.scadenza<Date.now()){
-            richiesta={scadenza:Date.now()+300000,promessa:leggiAnteprimaEventi(fonte)};
+            richiesta={scadenza:Date.now()+300000,promessa:anteprimaFonte(fonte)};
             cache.set(fonte,richiesta);
         }
         const risultato=await richiesta.promessa;
+        if(!risultato){
+            cache.delete(fonte);
+            return res.status(404).json({message:'Fonte non disponibile.'});
+        }
         return res.json({...risultato,candidati:risultato.candidati.map(evento=>({
             ...evento,
             importabile:candidatoImportabile(evento)&&(fonte!=='tacco-di-bacco'||evento.esito==='CANDIDATO')
@@ -97,7 +161,7 @@ router.get('/anteprima/:fonte',async (req,res)=>{
 
 router.post('/importa/:fonte',async (req,res,next)=>{
     const {fonte}=req.params;
-    if(!fonteAnteprimaDisponibile(fonte)) return res.status(404).json({message:'Fonte non disponibile.'});
+    if(!fonteAnteprimaDisponibile(fonte)&&!idFonteWeb.test(fonte)) return res.status(404).json({message:'Fonte non disponibile.'});
     const {refs,completamento}=req.body??{};
     if(!Array.isArray(refs)||!refs.length||refs.length>100||
         refs.some(ref=>typeof ref!=='string'||!ref.length||ref.length>2048)||
@@ -112,6 +176,7 @@ router.post('/importa/:fonte',async (req,res,next)=>{
     let db;
     try {
         const anteprima=await richiesta.promessa;
+        if(!anteprima) return res.status(404).json({message:'Fonte non disponibile.'});
         const selezione=new Set(refs);
         const candidati=anteprima.candidati.filter(evento=>selezione.has(evento.ref));
         if(candidati.length!==selezione.size){
@@ -137,7 +202,7 @@ router.post('/importa/:fonte',async (req,res,next)=>{
             candidati[0]=evento;
         }
         db=await pool.connect();
-        const esito=await importaEventiFonte(db,{candidati},fonte,{applica:true});
+        const esito=await importaEventiFonte(db,{candidati},idFonteWeb.test(fonte)?'web-discovery':fonte,{applica:true});
         res.set('Cache-Control','private, no-store');
         return res.json({success:true,...esito});
     } catch(error) {

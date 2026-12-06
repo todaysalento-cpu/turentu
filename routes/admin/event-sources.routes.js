@@ -89,7 +89,7 @@ router.post('/discovery',async (req,res,next)=>{
         const fonti=await discoverEventSources(query,{db:pool,key});
         const subject=String(req.user.id);
         for (const fonte of fonti) {
-            const pagine=fonte.pagine.filter(pagina=>pagina.leggibile&&pagina.url.length<=2048).map(pagina=>pagina.url);
+            const pagine=fonte.pagine.filter(pagina=>pagina.leggibile!==false&&pagina.url.length<=2048).map(pagina=>pagina.url);
             fonte.salvataggio=pagine.length?jwt.sign({fonte:{dominio:fonte.dominio,pagine}},chiaveDiscovery,{
                 algorithm:'HS256',expiresIn:'30m',subject,audience:'salva-fonte-web'
             }):null;

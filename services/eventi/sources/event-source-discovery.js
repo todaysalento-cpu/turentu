@@ -265,7 +265,8 @@ export async function discoverEventSources(query, { db, key, fetchWeb = fetch,
     const keywords = queryTerms(query);
     const queryBase = keywords.join(' ') || query;
     const variants = new Set([query,'calendario eventi '+queryBase,'cartellone '+queryBase,
-        'agenda comune '+queryBase,'programma pro loco '+queryBase]);
+        'agenda comune '+queryBase,'programma pro loco '+queryBase,
+        'cosa fare '+queryBase,'eventi turismo '+queryBase]);
     const searches = await Promise.allSettled([...variants].map(variant => searchBrave(variant,key,fetchWeb)));
     if (searches.every(search => search.status === 'rejected')) throw searches[0].reason;
     const lists = searches.map(search => search.value ?? []);
@@ -278,6 +279,9 @@ export async function discoverEventSources(query, { db, key, fetchWeb = fetch,
         const domain = normalizeHost(page.hostname);
         if (!groups.has(domain)) groups.set(domain,new Map());
         const hits = groups.get(domain);
+        for (const name of [...page.searchParams.keys()]) {
+            if (/^(?:utm_|fbclid$|gclid$)/iu.test(name)) page.searchParams.delete(name);
+        }
         if (hits.has(page.href)) continue;
         const title = String(result.title ?? page.hostname).slice(0,180);
         const description = String(result.description ?? '').slice(0,250);
@@ -302,22 +306,25 @@ export async function discoverEventSources(query, { db, key, fetchWeb = fetch,
         const ranked = [...hits].sort((a,b) =>
             (b[1].score+0.35*Number(b[1].agenda))-(a[1].score+0.35*Number(a[1].agenda)));
         return {domain,hits:ranked.slice(0,2),score:ranked[0][1].score+0.35*Number(ranked[0][1].agenda)};
-    }).sort((a,b) => Number(known.has(a.domain))-Number(known.has(b.domain)) || b.score-a.score).slice(0,18);
-    const hosts = new Set(candidates.flatMap(candidate => candidate.hits.map(([url]) => new URL(url).hostname)));
-    if (candidates.some(({domain}) => teatroRomaHost(domain))) hosts.add(new URL(teatroRomaCalendario).hostname);
+    }).sort((a,b) => b.score-a.score || Number(known.has(a.domain))-Number(known.has(b.domain))).slice(0,60);
+    const daAnalizzare = candidates.slice(0,18);
+    const hosts = new Set(daAnalizzare.flatMap(candidate => candidate.hits.map(([url]) => new URL(url).hostname)));
+    if (daAnalizzare.some(({domain}) => teatroRomaHost(domain))) hosts.add(new URL(teatroRomaCalendario).hostname);
     const reader = network({ domains:hosts, maxPageCrawlDelay:8 });
-    const sources = await Promise.all(candidates.map(async ({domain,hits}) => {
+    const sources = await Promise.all(candidates.map(async ({domain,hits},index) => {
         const queue = hits.map(([url,hit]) => [url,hit.title]);
         if (teatroRomaHost(domain) && !queue.some(([url]) => url===teatroRomaCalendario)) {
             queue.unshift([teatroRomaCalendario,'Calendario Teatro di Roma']);
         }
         const dominio = known.get(domain)?.dominio ?? new URL(queue[0][0]).hostname;
-        const {sample,pages} = await sampleSource(reader,queue,keywords);
-        const quality = evaluate(sample,pages,keywords);
+        const {sample,pages} = index<daAnalizzare.length
+            ? await sampleSource(reader,queue,keywords,{limit:30})
+            : {sample:new Map(),pages:queue.map(([url,titolo])=>({url,titolo,leggibile:null}))};
+        const quality = evaluate(sample,pages,keywords,20);
         return {dominio,censita:known.has(domain),riuso_verificato:Boolean(known.get(domain)?.riuso_verificato),
             ricorrente:quality.pertinenti>=2, anteprima_salvata:Boolean(known.get(domain)?.pagine_anteprima_eventi?.length), ...quality};
     }));
     return sources.sort((a,b) => Number(Boolean(b.pertinenti))-Number(Boolean(a.pertinenti)) ||
-        Number(a.censita)-Number(b.censita) || Number(b.ricorrente)-Number(a.ricorrente) ||
-        b.pertinenti-a.pertinenti || (b.punteggio ?? -1)-(a.punteggio ?? -1));
+        Number(b.ricorrente)-Number(a.ricorrente) || b.pertinenti-a.pertinenti ||
+        (b.punteggio ?? -1)-(a.punteggio ?? -1) || Number(a.censita)-Number(b.censita));
 }

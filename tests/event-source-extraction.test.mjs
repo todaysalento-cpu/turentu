@@ -43,3 +43,17 @@ test('distingue una pagina dinamica leggibile da una fonte irraggiungibile',asyn
         network:fixture({})
     }),{message:'FONTE_WEB_NON_LEGGIBILE'});
 });
+
+test('conserva le fonti Brave oltre il limite di analisi immediata',async()=>{
+    const {discoverEventSources}=await import('../services/eventi/sources/event-source-discovery.js');
+    const urls=Array.from({length:20},(_,index)=>'https://fonte'+index+'.example/eventi');
+    let lette=0;
+    const fonti=await discoverEventSources('eventi Puglia',{
+        db:{query:async()=>({rows:[]})},key:'test',
+        fetchWeb:async()=>new Response(JSON.stringify({web:{results:urls.map(url=>({url,title:'Eventi Puglia'}))}})),
+        network:()=>({readPage:async()=>{lette++;return '<main></main>';}})
+    });
+    assert.equal(fonti.length,20);
+    assert.equal(lette,18);
+    assert.equal(fonti.filter(fonte=>fonte.pagine[0].leggibile===null).length,2);
+});

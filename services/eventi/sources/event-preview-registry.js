@@ -1,3 +1,4 @@
+import {anteprimaTaccoDiBacco} from './tacco-di-bacco.js';
 import {anteprimaUnpliPuglia} from './unpli-puglia.js';
 import {anteprimaAndiamoInPuglia} from './andiamo-in-puglia.js';
 import {anteprimaPugliaCulture} from './puglia-culture.js';
@@ -5,7 +6,8 @@ import {anteprimaPugliaCulture} from './puglia-culture.js';
 const fonti = new Map([
     ['unpli-puglia',{limite:25,leggi:anteprimaUnpliPuglia}],
     ['andiamo-in-puglia',{limite:1000,leggi:anteprimaAndiamoInPuglia}],
-    ['puglia-culture',{limite:1000,leggi:anteprimaPugliaCulture}]
+    ['puglia-culture',{limite:1000,leggi:anteprimaPugliaCulture}],
+    ['tacco-di-bacco',{limite:25,leggi:anteprimaTaccoDiBacco}]
 ]);
 
 export function fonteAnteprimaDisponibile(fonte) {

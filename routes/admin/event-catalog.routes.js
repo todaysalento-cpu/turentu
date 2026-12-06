@@ -111,7 +111,10 @@ export function registraGestioneEventi(router, { db=pool, salvaCopertina=publish
             const pagine=new Map();
             async function cercaPagine(originale) {
                 const esito=await cercaEsterne(db,evento,{originale});
-                for(const pagina of esito.pagine) pagine.set(pagina.url,pagina);
+                for(const pagina of esito.pagine) {
+                    const precedente=pagine.get(pagina.url);
+                    if(!precedente||precedente.stato!=='LOCANDINA_TROVATA') pagine.set(pagina.url,pagina);
+                }
                 if(esito.avviso) avviso=esito.avviso;
                 candidate=await leggiCandidate();
             }

@@ -103,18 +103,39 @@ export async function cercaCopertineEsterne(db,event,{originale=false,
     const domini=[...new Set([...pagine.keys()].map(url=>new URL(url).hostname))];
     if(!domini.length) return {pagine:[],avviso:null};
     const {rows}=await db.query(`
-        SELECT id,dominio FROM public.event_image_sources
-        WHERE dominio=ANY($1::text[]) AND ricerca_abilitata
-          AND NULLIF(TRIM(condizioni_utilizzo),'') IS NOT NULL
+        SELECT id,dominio,
+          (ricerca_abilitata AND NULLIF(TRIM(condizioni_utilizzo),'') IS NOT NULL) AS ricerca,
+          (download_abilitato AND verificato_il IS NOT NULL AND NULLIF(TRIM(licenza),'') IS NOT NULL) AS download
+        FROM public.event_image_sources WHERE dominio=ANY($1::text[])
     `,[domini]);
-    const autorizzate=new Map(rows.map(fonte=>[fonte.dominio,fonte.id]));
-    const lettore=network({domains:new Set(autorizzate.keys())});
-    const daLeggere=[...pagine.keys()].filter(url=>autorizzate.has(new URL(url).hostname)).slice(0,2);
-    await Promise.all(daLeggere.map(async valore=>{
-        const url=new URL(valore);
+    const fonti=new Map(rows.map(fonte=>[fonte.dominio,fonte]));
+    const dominiLettura=new Set(rows.filter(fonte=>fonte.ricerca).map(fonte=>fonte.dominio));
+    const lettore=network({domains:dominiLettura});
+    for(const pagina of pagine.values()){
+        pagina.dominio=new URL(pagina.url).hostname;
+        const fonte=fonti.get(pagina.dominio);
+        pagina.ricerca_abilitata=Boolean(fonte?.ricerca);
+        pagina.download_abilitato=Boolean(fonte?.download);
+        pagina.stato=pagina.ricerca_abilitata?'NON_ANALIZZATA':'RICERCA_DA_ABILITARE';
+    }
+    const analizzabili=[...pagine.values()].filter(pagina=>pagina.ricerca_abilitata)
+        .sort((a,b)=>Number(b.download_abilitato)-Number(a.download_abilitato));
+    const daLeggere=[];
+    const visitati=new Set();
+    for(const pagina of analizzabili){
+        if(visitati.has(pagina.dominio)) continue;
+        daLeggere.push(pagina);
+        visitati.add(pagina.dominio);
+        if(daLeggere.length===2) break;
+    }
+    await Promise.all(daLeggere.map(async pagina=>{
+        const url=new URL(pagina.url);
         let html;
-        try {html=await lettore.readPage(url.href);} catch {return;}
-        for(const [immagine,confidenza] of immaginiCopertina(html,url,event,originale)){
+        try {html=await lettore.readPage(url.href);}
+        catch {pagina.stato='PAGINA_NON_LEGGIBILE';return;}
+        const immagini=immaginiCopertina(html,url,event,originale);
+        pagina.stato=immagini.size?'LOCANDINA_TROVATA':'NESSUNA_LOCANDINA_VERIFICATA';
+        for(const [immagine,confidenza] of immagini){
             await db.query(`
                 INSERT INTO public.event_image_candidates
                   (evento_id,source_id,titolo_immagine,pagina_url,immagine_originale_url,confidenza,stato,diritti_verificati)
@@ -125,7 +146,7 @@ export async function cercaCopertineEsterne(db,event,{originale=false,
                   AND s.id=$2 AND s.ricerca_abilitata
                   AND NULLIF(TRIM(s.condizioni_utilizzo),'') IS NOT NULL
                 ON CONFLICT (evento_id,immagine_originale_url) DO NOTHING
-            `,[event.id,autorizzate.get(url.hostname),event.titolo,url.href,immagine,confidenza]);
+            `,[event.id,fonti.get(url.hostname).id,event.titolo,url.href,immagine,confidenza]);
         }
     }));
     return {pagine:[...pagine.values()],avviso:null};

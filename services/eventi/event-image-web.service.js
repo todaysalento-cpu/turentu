@@ -195,7 +195,47 @@ export function immaginiCopertina(html,pagina,event,originale=false) {
     return candidati;
 }
 
-async function pagineBrave(event,key,fetchWeb,crediti,dominio) {
+export function copertinaTour(html,pagina,event){
+    if(!/^\/(?:in-tour|tour|tours|roster)\//iu.test(pagina.pathname)) return null;
+    const $=load(html);
+    $('nav,footer,aside,script,style').remove();
+    const nome=normalizza(partiTitolo(event.titolo)[0]);
+    const intestazione=normalizza($('h1').first().text()+' '+$('meta[property="og:title"]').attr('content'));
+    const comune=normalizza(event.citta);
+    if(!nome||!comune||!(' '+intestazione+' ').includes(' '+nome+' ')) return null;
+    const [anno,mese,data]=giorno.format(new Date(event.data_inizio)).split('-');
+    const meseTesto=mesiItaliani[Number(mese)-1];
+    const tappa=new RegExp('\\b0?'+Number(data)+' (?:'+meseTesto+'|'+meseTesto.slice(0,3)+'|0?'+Number(mese)+') '+anno+'\\b.{0,75}\\b'+comune+'\\b','u');
+    const blocchi=$('li,tr,p,h2,h3,h4,h5,h6,time').toArray().map(nodo=>
+        normalizza($(nodo).text()+' '+$(nodo).next().text()));
+    if(!blocchi.some(testo=>testo.length<=220&&tappa.test(testo))) return null;
+    const url=paginaHttps($('meta[property="og:image"]').first().attr('content'),pagina.href);
+    return url&&hostCopertinaAutorizzato(url.href,pagina.href,pagina.hostname)?url.href:null;
+}
+
+const promotoriFotoArtista=new Set(['friendsandpartners.it','vivoconcerti.com']);
+
+export function fotoArtista(html,pagina,event,ufficiale=false){
+    const percorso=pagina.pathname;
+    const pressKit=/\/(?:press-kit|presskit|area-stampa|media-kit)(?:\/|$)/iu.test(percorso);
+    const schedaPromoter=promotoriFotoArtista.has(pagina.hostname.replace(/^www\./u,''))&&
+        /^\/(?:roster|artisti|artists)\/[^/]+\/?$/iu.test(percorso);
+    if(!schedaPromoter&&!(ufficiale&&pressKit)) return null;
+    const artista=normalizza(partiTitolo(event.titolo)[0]);
+    if(!artista) return null;
+    const $=load(html);
+    const titolo=normalizza($('h1').first().text());
+    const alt=normalizza($('meta[property="og:image:alt"]').first().attr('content'));
+    const url=paginaHttps($('meta[property="og:image"]').first().attr('content'),pagina.href);
+    if(!url||!hostCopertinaAutorizzato(url.href,pagina.href,pagina.hostname)) return null;
+    const nome=normalizza(url.pathname.split('/').at(-1));
+    const corrisponde=valore=>(' '+valore+' ').includes(' '+artista+' ');
+    if(!corrisponde(titolo)||(!corrisponde(alt)&&!corrisponde(nome)&&titolo!==artista)) return null;
+    if(/\b(?:logo|default|placeholder|banner|avatar)\b/u.test(nome)) return null;
+    return url.href;
+}
+
+async function pagineBrave(event,key,fetchWeb,crediti,dominio,ricercaMirata=false) {
     const url=new URL('https://api.search.brave.com/res/v1/web/search');
     const data=giorno.format(new Date(event.data_inizio));
     const [titoloBreve,artista]=partiTitolo(event.titolo);
@@ -207,6 +247,10 @@ async function pagineBrave(event,key,fetchWeb,crediti,dominio) {
     const comune=String(event.citta??'').replace(/\bS\.\s*(?=\p{Lu})/gu,'San ');
     const termini=crediti ? [titolo,...crediti.slice(0,2),'produzione teatro'] : dominio
         ? [titolo,event.citta,data.slice(0,4)] : [titolo,comune,artista||event.luogo_nome,data.slice(0,4)];
+    if(ricercaMirata&&!crediti){
+        const [,mese,giornoEvento]=data.split('-');
+        termini.push(Number(giornoEvento)+' '+mesiItaliani[Number(mese)-1],'tour');
+    }
     if(dominio) termini.unshift('site:'+dominio);
     const query=termini
         .filter(Boolean).join(' ').slice(0,450).split(/\s+/).slice(0,65).join(' ');
@@ -240,7 +284,7 @@ function motivoLetturaPagina(error) {
     return robots?'robots.txt: '+motivo:motivo;
 }
 
-export async function cercaCopertineEsterne(db,event,{originale=false,produzione=false,crediti=[],fontiUfficiali=[],
+export async function cercaCopertineEsterne(db,event,{originale=false,produzione=false,crediti=[],fontiUfficiali=[],ricercaMirata=false,
     key=process.env.BRAVE_SEARCH_API_KEY,fetchWeb=fetch,network=createEventImageNetwork}={}) {
     let risultati;
     let creditiOriginali=[];
@@ -265,7 +309,7 @@ export async function cercaCopertineEsterne(db,event,{originale=false,produzione
             const dominio=produzione?null:new Map([['massafra','visitmassafra.it'],['taranto','taranto2mari.it']]).get(normalizza(event.citta));
             const [locali,generici]=await Promise.all([
                 dominio?pagineBrave(event,key,fetchWeb,null,dominio).catch(()=>[]):[],
-                pagineBrave(event,key,fetchWeb,produzione?crediti:null)
+                pagineBrave(event,key,fetchWeb,produzione?crediti:null,undefined,ricercaMirata)
             ]);
             risultati=[...locali.map(pagina=>({...pagina,ufficiale:true})),...generici];
         }
@@ -338,7 +382,16 @@ export async function cercaCopertineEsterne(db,event,{originale=false,produzione
                 if(!proposte.has(href)) proposte.set(href,proposta);
             }
         }
-        pagina.stato=proposte.size?(produzione?'FOTO_PRODUZIONE_TROVATA':
+        if(ricercaMirata&&!produzione&&!proposte.size){
+            const immagine=copertinaTour(html,url,event);
+            if(immagine) proposte.set(immagine,{confidenza:50,tipo:'COPERTINA_TOUR'});
+            else {
+                const foto=fotoArtista(html,url,event,fontiUfficiali.some(fonte=>fonte.url===url.href));
+                if(foto) proposte.set(foto,{confidenza:40,tipo:'FOTO_ARTISTA'});
+            }
+        }
+        const tipoPrincipale=proposte.values().next().value?.tipo;
+        pagina.stato=tipoPrincipale==='FOTO_ARTISTA'?'FOTO_ARTISTA_TROVATA':tipoPrincipale==='COPERTINA_TOUR'?'COPERTINA_TOUR_TROVATA':proposte.size?(produzione?'FOTO_PRODUZIONE_TROVATA':
             [...proposte.values()].every(proposta=>proposta.tipo==='MANIFESTO_RASSEGNA')?'MANIFESTO_RASSEGNA_TROVATO':'LOCANDINA_TROVATA'):'NESSUNA_LOCANDINA_VERIFICATA';
         for(const [immagine,{confidenza,tipo}] of proposte){
             await db.query(`

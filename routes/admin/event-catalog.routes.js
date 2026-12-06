@@ -97,6 +97,8 @@ export function registraGestioneEventi(router, { db=pool, salvaCopertina=publish
             const leggiCandidate=async()=> (await db.query(`
                 SELECT c.id,c.titolo_immagine,c.pagina_url,c.immagine_originale_url,
                        s.nome AS fonte,s.licenza,c.confidenza,
+                       (c.note IS NOT DISTINCT FROM 'COPERTINA_TOUR') AS copertina_tour,
+                       (c.note IS NOT DISTINCT FROM 'FOTO_ARTISTA') AS foto_artista,
                        (c.note IS NOT DISTINCT FROM 'FOTO_PRODUZIONE') AS foto_produzione,
                        (c.note IS NOT DISTINCT FROM 'MANIFESTO_RASSEGNA') AS manifesto_rassegna,
                        (COALESCE(s.download_abilitato,FALSE) AND s.verificato_il IS NOT NULL
@@ -104,7 +106,7 @@ export function registraGestioneEventi(router, { db=pool, salvaCopertina=publish
                 FROM public.event_image_candidates c
                 LEFT JOIN public.event_image_sources s ON s.id=c.source_id
                 WHERE c.evento_id=$1 AND c.stato IN ('pending','approved')
-                ORDER BY fonte_autorizzata DESC,manifesto_rassegna ASC,foto_produzione ASC,c.confidenza DESC NULLS LAST,c.id DESC LIMIT 20
+                ORDER BY fonte_autorizzata DESC,foto_artista ASC,copertina_tour ASC,manifesto_rassegna ASC,foto_produzione ASC,c.confidenza DESC NULLS LAST,c.id DESC LIMIT 20
             `,[id])).rows.filter(copertina=>
                 copertinaSpecificaAndiamo(copertina.immagine_originale_url,copertina.pagina_url,evento));
             let candidate=await leggiCandidate();
@@ -115,11 +117,11 @@ export function registraGestioneEventi(router, { db=pool, salvaCopertina=publish
             let crediti=[];
             let fontiUfficiali=[];
             async function cercaPagine(originale,produzione=false,soloUfficiali=false) {
-                const esito=await cercaEsterne(db,evento,{originale,produzione,crediti,fontiUfficiali:soloUfficiali?fontiUfficiali:[]});
+                const esito=await cercaEsterne(db,evento,{originale,produzione,crediti,ricercaMirata:req.body?.ricercaMirata===true,fontiUfficiali:soloUfficiali?fontiUfficiali:[]});
                 if(originale){crediti=esito.crediti??[];fontiUfficiali=esito.fontiUfficiali??[];}
                 for(const pagina of esito.pagine) {
                     const precedente=pagine.get(pagina.url);
-                    if(!precedente||!['LOCANDINA_TROVATA','FOTO_PRODUZIONE_TROVATA','MANIFESTO_RASSEGNA_TROVATO'].includes(precedente.stato)) pagine.set(pagina.url,pagina);
+                    if(!precedente||!['LOCANDINA_TROVATA','FOTO_PRODUZIONE_TROVATA','MANIFESTO_RASSEGNA_TROVATO','COPERTINA_TOUR_TROVATA','FOTO_ARTISTA_TROVATA'].includes(precedente.stato)) pagine.set(pagina.url,pagina);
                 }
                 if(esito.avviso) avviso=esito.avviso;
                 candidate=await leggiCandidate();
@@ -139,12 +141,12 @@ export function registraGestioneEventi(router, { db=pool, salvaCopertina=publish
                 }
                 candidate=await leggiCandidate();
             }
-            const haLocandina=()=>candidate.some(copertina=>copertina.fonte_autorizzata&&!copertina.manifesto_rassegna&&!copertina.foto_produzione);
+            const haLocandina=()=>candidate.some(copertina=>copertina.fonte_autorizzata&&!copertina.manifesto_rassegna&&!copertina.foto_produzione&&!copertina.copertina_tour&&!copertina.foto_artista);
             if(!haLocandina()&&fontiUfficiali.length) await cercaPagine(false,false,true);
             if(!haLocandina()) await cercaPagine(false);
             if(!haLocandina()&&!candidate.some(copertina=>copertina.fonte_autorizzata&&copertina.foto_produzione)&&crediti.length>=2) await cercaPagine(false,true);
             return res.json({success:true,candidate,avviso,pagine_web:[...pagine.values()],
-                candidata_consigliata_id:pubblicazioneAbilitata?(candidate.find(copertina=>copertina.fonte_autorizzata)?.id??null):null,
+                candidata_consigliata_id:pubblicazioneAbilitata?(candidate.find(copertina=>copertina.fonte_autorizzata&&!copertina.foto_artista)?.id??null):null,
                 pubblicazione_abilitata:pubblicazioneAbilitata});
         } catch(error){return next(error);}
     });

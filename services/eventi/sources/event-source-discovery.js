@@ -6,6 +6,9 @@ const detailPath = /\/(?:event[io]?|events|appuntamenti|concert[io]|spettacol[io
 const normalize = text => String(text ?? '').normalize('NFD').replace(/\p{M}/gu, '')
     .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
+const agendaPath = /(?:^|\/)(?:agenda|calendario(?:-eventi)?|programma(?:zione)?|cartellone|eventi|appuntamenti|manifestazioni)(?:\/|$)/iu;
+const normalizeHost = host => host.replace(/^www\./iu,'');
+
 function publicUrl(value, base) {
     if (typeof value !== 'string' || !value.trim() || !URL.canParse(value, base)) return null;
     const url = new URL(value, base);
@@ -157,15 +160,9 @@ async function searchBrave(query, key, fetchWeb) {
 export async function discoverEventSources(query, { db, key, fetchWeb = fetch,
     network = createEventImageNetwork }) {
     const keywords = queryTerms(query);
-    const locale = /\b(?:puglia|salento|lecce|bari|brindisi|taranto|foggia|andria|trani|barletta|gallipoli|otranto)\b/u.test(normalize(query));
     const queryBase = keywords.join(' ') || query;
-    const variants = new Set([query, 'calendario eventi ' + queryBase, 'programma ' + queryBase]);
-    if (locale) {
-        variants.add('site:iltaccodibacco.it ' + queryBase);
-        const domain = keywords.some(word => ['sagra','sagre','proloco','pro-loco'].includes(word))
-            ? 'prolocopuglia.it' : 'pugliaculture.it';
-        variants.add('site:' + domain + ' ' + queryBase);
-    }
+    const variants = new Set([query,'calendario eventi '+queryBase,'cartellone '+queryBase,
+        'agenda comune '+queryBase,'programma pro loco '+queryBase]);
     const searches = await Promise.allSettled([...variants].map(variant => searchBrave(variant,key,fetchWeb)));
     if (searches.every(search => search.status === 'rejected')) throw searches[0].reason;
     const lists = searches.map(search => search.value ?? []);
@@ -175,26 +172,40 @@ export async function discoverEventSources(query, { db, key, fetchWeb = fetch,
     for (const result of results) {
         const page = publicUrl(result?.url);
         if (!page) continue;
-        if (!groups.has(page.hostname)) {
-            if (groups.size === 18) continue;
-            groups.set(page.hostname, new Map());
-        }
-        const pages = groups.get(page.hostname);
-        if (pages.size < 2) pages.set(page.href, String(result.title ?? page.hostname).slice(0, 180));
+        const domain = normalizeHost(page.hostname);
+        if (!groups.has(domain)) groups.set(domain,new Map());
+        const hits = groups.get(domain);
+        if (hits.has(page.href)) continue;
+        const title = String(result.title ?? page.hostname).slice(0,180);
+        const description = String(result.description ?? '').slice(0,250);
+        const agenda = agendaPath.test(page.pathname) && !detailPath.test(page.pathname) ||
+            /\b(?:calendario|agenda|cartellone|programmazione)\b/u.test(normalize(title));
+        hits.set(page.href,{title,agenda,score:relevance(keywords,[title,description,page.pathname])});
     }
     if (!groups.size) return [];
-    const domains = [...groups.keys()];
+    const domains = [...groups.keys()].flatMap(domain => [domain,'www.'+domain]);
     const { rows } = await db.query(
         'SELECT dominio, (download_abilitato AND verificato_il IS NOT NULL AND NULLIF(TRIM(licenza), \'\') IS NOT NULL) AS riuso_verificato FROM public.event_image_sources WHERE dominio=ANY($1::text[])',
         [domains]
     );
-    const known = new Map(rows.map(row => [row.dominio, row]));
-    const reader = network({ domains: new Set(domains), maxPageCrawlDelay: 8 });
-    const sources = await Promise.all([...groups].map(async ([dominio, hits]) => {
+    const known = new Map();
+    for (const row of rows) {
+        const domain = normalizeHost(row.dominio);
+        if (!known.has(domain) || row.riuso_verificato) known.set(domain,row);
+    }
+    const candidates = [...groups].map(([domain,hits]) => {
+        const ranked = [...hits].sort((a,b) =>
+            (b[1].score+0.35*Number(b[1].agenda))-(a[1].score+0.35*Number(a[1].agenda)));
+        return {domain,hits:ranked.slice(0,2),score:ranked[0][1].score+0.35*Number(ranked[0][1].agenda)};
+    }).sort((a,b) => Number(known.has(a.domain))-Number(known.has(b.domain)) || b.score-a.score).slice(0,18);
+    const hosts = new Set(candidates.flatMap(candidate => candidate.hits.map(([url]) => new URL(url).hostname)));
+    const reader = network({ domains:hosts, maxPageCrawlDelay:8 });
+    const sources = await Promise.all(candidates.map(async ({domain,hits}) => {
         const sample = new Map();
         const pages = [];
-        const queue = [...hits];
-        const seen = new Set(hits.keys());
+        const queue = hits.map(([url,hit]) => [url,hit.title]);
+        const dominio = known.get(domain)?.dominio ?? new URL(queue[0][0]).hostname;
+        const seen = new Set(queue.map(([url]) => url));
         for (const [url, title] of queue) {
             try {
                 const html = await reader.readPage(url);
@@ -212,7 +223,7 @@ export async function discoverEventSources(query, { db, key, fetchWeb = fetch,
                     links.sort((a,b) => relevance(keywords,b)-relevance(keywords,a));
                     for (const [href, label] of links) {
                         const detail = publicUrl(href, page);
-                        if (!detail || detail.hostname !== dominio || seen.has(detail.href) ||
+                        if (!detail || detail.hostname !== page.hostname || seen.has(detail.href) ||
                             (!detailPath.test(detail.pathname) &&
                              (!keywords.length || label.trim().length < 8 || relevance(keywords,[label,detail.pathname]) < 0.6))) continue;
                         seen.add(detail.href);
@@ -225,9 +236,11 @@ export async function discoverEventSources(query, { db, key, fetchWeb = fetch,
                 pages.push({ url, leggibile: false });
             }
         }
-        return { dominio, censita: known.has(dominio), riuso_verificato: Boolean(known.get(dominio)?.riuso_verificato),
-            ...evaluate(sample, pages, keywords) };
+        const quality = evaluate(sample,pages,keywords);
+        return {dominio,censita:known.has(domain),riuso_verificato:Boolean(known.get(domain)?.riuso_verificato),
+            ricorrente:quality.pertinenti>=2, ...quality};
     }));
-    return sources.sort((a, b) => b.pertinenti-a.pertinenti ||
-        (b.punteggio ?? -1)-(a.punteggio ?? -1) || b.analizzate-a.analizzate);
+    return sources.sort((a,b) => Number(Boolean(b.pertinenti))-Number(Boolean(a.pertinenti)) ||
+        Number(a.censita)-Number(b.censita) || Number(b.ricorrente)-Number(a.ricorrente) ||
+        b.pertinenti-a.pertinenti || (b.punteggio ?? -1)-(a.punteggio ?? -1));
 }

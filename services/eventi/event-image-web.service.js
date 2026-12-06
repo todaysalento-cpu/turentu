@@ -102,6 +102,34 @@ export function immaginiProduzione(html,pagina,event,crediti) {
 const mesiItaliani='gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre'.split(' ');
 const partiTitolo=valore=>String(valore??'').trim().split(/\s+[-\u2013\u2014|]\s+/u,2);
 
+function immagineNelBloccoEvento($,corrisponde,comune,data) {
+    if(!comune) return null;
+    const [anno,mese,giornoEvento]=data.split('-');
+    const giorno=Number(giornoEvento);
+    const dataEvento=new RegExp('\\b(?:0?'+giorno+' (?:'+mesiItaliani[Number(mese)-1]+'|0?'+Number(mese)+') '+anno+'|'+data.replaceAll('-',' ')+')\\b','u');
+    const esclusi='aside,nav,header,footer,script,style,[hidden],section[aria-label*="correlat" i],.related,.related-posts,.recommended,.advertisement';
+    for(const nodo of $('h1,h2,h3').toArray()){
+        const titolo=$(nodo);
+        if(titolo.closest(esclusi).length||!corrisponde(titolo.text())) continue;
+        const contenitore=titolo.closest('article,section,[itemscope][itemtype$="Event"]');
+        if(!contenitore.length) continue;
+        const blocco=contenitore.clone();
+        blocco.find(esclusi+',article').remove();
+        const testo=' '+normalizza(blocco.text().replace(/\s+/gu,' '))+' ';
+        const date=blocco.find('time[datetime]').toArray().map(time=>$(time).attr('datetime')?.slice(0,10));
+        if(!testo.includes(' '+comune+' ')||!(date.length?date.includes(data):dataEvento.test(testo))) continue;
+        const immagini=blocco.find('img').toArray().filter(img=>
+            !/\b(?:logo|avatar|banner|pixel|placeholder|icon[ae]?)\b/iu.test(normalizza([
+                $(img).attr('alt'),$(img).attr('class'),$(img).attr('src'),$(img).attr('data-src')
+            ].join(' '))));
+        if(immagini.length!==1) continue;
+        const immagine=$(immagini[0]);
+        const url=immagine.attr('data-src')||immagine.attr('data-lazy-src')||immagine.attr('src');
+        if(url) return url;
+    }
+    return null;
+}
+
 export function immaginiCopertina(html,pagina,event,originale=false) {
     const $=load(html);
     const titolo=normalizza(event.titolo);
@@ -163,6 +191,7 @@ export function immaginiCopertina(html,pagina,event,originale=false) {
             }
         }
     }
+    if(!candidati.size&&!metadatiEvento) aggiungi(immagineNelBloccoEvento($,corrisponde,comune,data),60);
     return candidati;
 }
 

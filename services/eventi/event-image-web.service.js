@@ -1,3 +1,4 @@
+import {linkFontiUfficiali,immaginiFontiUfficiali} from './event-image-official.service.js';
 import {load} from 'cheerio';
 import {createEventImageNetwork} from './event-image-network.service.js';
 
@@ -134,10 +135,11 @@ export function immaginiCopertina(html,pagina,event,originale=false) {
     return candidati;
 }
 
-async function pagineBrave(event,key,fetchWeb,crediti) {
+async function pagineBrave(event,key,fetchWeb,crediti,dominio) {
     const url=new URL('https://api.search.brave.com/res/v1/web/search');
     const data=giorno.format(new Date(event.data_inizio));
     const termini=crediti ? [event.titolo,...crediti.slice(0,3),'produzione teatro compagnia'] : [event.titolo,event.citta,event.luogo_nome,data.slice(0,4),'evento locandina'];
+    if(dominio) termini.unshift('site:'+dominio);
     const query=termini
         .filter(Boolean).join(' ').slice(0,450).split(/\s+/).slice(0,65).join(' ');
     url.search=new URLSearchParams({q:query,count:'6',country:'IT',search_lang:'it'});
@@ -148,10 +150,11 @@ async function pagineBrave(event,key,fetchWeb,crediti) {
     return Array.isArray(risultato.web?.results)?risultato.web.results.slice(0,6):[];
 }
 
-export async function cercaCopertineEsterne(db,event,{originale=false,produzione=false,crediti=[],
+export async function cercaCopertineEsterne(db,event,{originale=false,produzione=false,crediti=[],fontiUfficiali=[],
     key=process.env.BRAVE_SEARCH_API_KEY,fetchWeb=fetch,network=createEventImageNetwork}={}) {
     let risultati;
     let creditiOriginali=[];
+    let linkOriginali=[];
     if(originale){
         const {rows:[riga]}=await db.query(`
             SELECT e.descrizione FROM public.eventi e WHERE e.id=$1 AND EXISTS (
@@ -161,16 +164,23 @@ export async function cercaCopertineEsterne(db,event,{originale=false,produzione
         `,[event.id]);
         const pagina=riga?.descrizione?.match(/^Fonte: (https:\/\/\S+)$/)?.[1];
         risultati=pagina?[{url:pagina,titolo:event.titolo}]:[];
+    }else if(fontiUfficiali.length){
+        risultati=fontiUfficiali;
     }else{
         if(!key) return {pagine:[],avviso:'Configura BRAVE_SEARCH_API_KEY per estendere la ricerca al web.'};
-        try {risultati=await pagineBrave(event,key,fetchWeb,produzione?crediti:null);}
+        try {
+            const locali=(!produzione&&normalizza(event.citta)==='massafra')
+                ? await pagineBrave(event,key,fetchWeb,null,'visitmassafra.it').catch(()=>[]) : [];
+            const generici=await pagineBrave(event,key,fetchWeb,produzione?crediti:null);
+            risultati=[...locali.map(pagina=>({...pagina,ufficiale:true})),...generici];
+        }
         catch {return {pagine:[],avviso:'La ricerca web non è disponibile. Riprova tra poco.'};}
     }
     const pagine=new Map();
     for(const risultato of risultati){
         const url=paginaHttps(risultato.url);
         if(url&&(!produzione||paginaProduzione(url))&&!pagine.has(url.href)) pagine.set(url.href,{
-            url:url.href,titolo:String(risultato.title??risultato.titolo??url.hostname).slice(0,180)
+            url:url.href,ufficiale:risultato.ufficiale===true,titolo:String(risultato.title??risultato.titolo??url.hostname).slice(0,180)
         });
     }
     const domini=[...new Set([...pagine.keys()].map(url=>new URL(url).hostname))];
@@ -192,7 +202,7 @@ export async function cercaCopertineEsterne(db,event,{originale=false,produzione
         pagina.stato=pagina.ricerca_abilitata?'NON_ANALIZZATA':'RICERCA_DA_ABILITARE';
     }
     const analizzabili=[...pagine.values()].filter(pagina=>pagina.ricerca_abilitata)
-        .sort((a,b)=>Number(b.download_abilitato)-Number(a.download_abilitato));
+        .sort((a,b)=>Number(b.ufficiale)-Number(a.ufficiale)||Number(normalizza(b.titolo).includes(normalizza(event.titolo)))-Number(normalizza(a.titolo).includes(normalizza(event.titolo)))||Number(b.download_abilitato)-Number(a.download_abilitato));
     const daLeggere=[];
     const visitati=new Set();
     for(const pagina of analizzabili){
@@ -206,10 +216,20 @@ export async function cercaCopertineEsterne(db,event,{originale=false,produzione
         let html;
         try {html=await lettore.readPage(url.href);}
         catch {pagina.stato='PAGINA_NON_LEGGIBILE';return;}
-        if(originale) creditiOriginali=creditiSpettacolo(html,event);
+        if(originale){
+            creditiOriginali=creditiSpettacolo(html,event);
+            linkOriginali=linkFontiUfficiali(html,url);
+        }
         const immagini=produzione?immaginiProduzione(html,url,event,crediti):immaginiCopertina(html,url,event,originale);
-        pagina.stato=immagini.size?(produzione?'FOTO_PRODUZIONE_TROVATA':'LOCANDINA_TROVATA'):'NESSUNA_LOCANDINA_VERIFICATA';
-        for(const [immagine,confidenza] of immagini){
+        const proposte=new Map([...immagini].map(([href,confidenza])=>[href,{confidenza,tipo:produzione?'FOTO_PRODUZIONE':null}]));
+        if(!produzione){
+            for(const [href,proposta] of immaginiFontiUfficiali(html,url,event,pagina.ufficiale)) {
+                if(!proposte.has(href)) proposte.set(href,proposta);
+            }
+        }
+        pagina.stato=proposte.size?(produzione?'FOTO_PRODUZIONE_TROVATA':
+            [...proposte.values()].every(proposta=>proposta.tipo==='MANIFESTO_RASSEGNA')?'MANIFESTO_RASSEGNA_TROVATO':'LOCANDINA_TROVATA'):'NESSUNA_LOCANDINA_VERIFICATA';
+        for(const [immagine,{confidenza,tipo}] of proposte){
             await db.query(`
                 INSERT INTO public.event_image_candidates
                   (evento_id,source_id,titolo_immagine,pagina_url,immagine_originale_url,confidenza,stato,diritti_verificati,note)
@@ -220,8 +240,8 @@ export async function cercaCopertineEsterne(db,event,{originale=false,produzione
                   AND s.id=$2 AND s.ricerca_abilitata
                   AND NULLIF(TRIM(s.condizioni_utilizzo),'') IS NOT NULL
                 ON CONFLICT (evento_id,immagine_originale_url) DO NOTHING
-            `,[event.id,fonti.get(url.hostname).id,event.titolo,url.href,immagine,confidenza,produzione?'FOTO_PRODUZIONE':null]);
+            `,[event.id,fonti.get(url.hostname).id,event.titolo,url.href,immagine,confidenza,tipo]);
         }
     }));
-    return {pagine:[...pagine.values()],avviso:null,crediti:creditiOriginali};
+    return {pagine:[...pagine.values()],avviso:null,crediti:creditiOriginali,fontiUfficiali:linkOriginali};
 }

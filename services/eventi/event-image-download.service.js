@@ -1,3 +1,4 @@
+import {hostCopertinaAutorizzato} from './event-image-official.service.js';
 import { createEventImageNetwork } from "./event-image-network.service.js";
 import https from 'node:https';
 import dns from 'node:dns/promises';
@@ -198,13 +199,15 @@ export async function downloadCandidateImage(
     );
   }
 
-  if (!networks.has(candidate.dominio)) {
-    networks.set(candidate.dominio,createEventImageNetwork({domains:new Set([candidate.dominio])}));
+  const host=hostCopertinaAutorizzato(candidate.immagine_originale_url,candidate.pagina_url,candidate.dominio);
+  if(!host) throw new Error('URL immagine non consentito');
+  if (!networks.has(host)) {
+    networks.set(host,createEventImageNetwork({domains:new Set([host])}));
   }
-  await networks.get(candidate.dominio).checkImageAccess(candidate.immagine_originale_url, "Turentu-EventImages/1.0");
+  await networks.get(host).checkImageAccess(candidate.immagine_originale_url, "Turentu-EventImages/1.0");
 
   return downloadImage(
     candidate.immagine_originale_url,
-    candidate.dominio
+    host
   );
 }

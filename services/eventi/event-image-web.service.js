@@ -1,4 +1,4 @@
-import {linkFontiUfficiali,immaginiFontiUfficiali} from './event-image-official.service.js';
+import {linkFontiUfficiali,immaginiFontiUfficiali,hostCopertinaAutorizzato} from './event-image-official.service.js';
 import {load} from 'cheerio';
 import {createEventImageNetwork} from './event-image-network.service.js';
 
@@ -99,6 +99,9 @@ export function immaginiProduzione(html,pagina,event,crediti) {
     return immagini;
 }
 
+const mesiItaliani='gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre'.split(' ');
+const partiTitolo=valore=>String(valore??'').trim().split(/\s+[-\u2013\u2014|]\s+/u,2);
+
 export function immaginiCopertina(html,pagina,event,originale=false) {
     const $=load(html);
     const titolo=normalizza(event.titolo);
@@ -113,7 +116,7 @@ export function immaginiCopertina(html,pagina,event,originale=false) {
     let metadatiEvento=false;
     function aggiungi(valore,confidenza) {
         const url=paginaHttps(valore,pagina.href);
-        if(url?.hostname===pagina.hostname&&copertinaSpecificaAndiamo(url.href,pagina.href,event)){
+        if(url&&hostCopertinaAutorizzato(url.href,pagina.href,pagina.hostname)&&copertinaSpecificaAndiamo(url.href,pagina.href,event)){
             candidati.set(url.href,confidenza);
         }
     }
@@ -139,24 +142,41 @@ export function immaginiCopertina(html,pagina,event,originale=false) {
     if(!candidati.size&&originale&&!metadatiEvento&&corrisponde($('h1').first().text())){
         aggiungi($('meta[property="og:image"]').first().attr('content'),80);
     }
+    const titoloBreve=normalizza(partiTitolo(event.titolo)[0]);
+    const articolo=$('article').first();
+    if(!candidati.size&&!metadatiEvento&&titoloBreve.length>=8&&titoloBreve.includes(' ')&&comune&&articolo.length){
+        const [anno,mese,giornoEvento]=data.split('-');
+        const corpo=' '+normalizza(articolo.text())+' ';
+        const publication=$('meta[property="article:published_time"]').attr('content')??'';
+        const dataTesto=new RegExp('\\b0?'+Number(giornoEvento)+' '+mesiItaliani[Number(mese)-1]+' '+anno+'\\b','u');
+        const dataConAnnoArticolo=new RegExp('\\b0?'+Number(giornoEvento)+' '+mesiItaliani[Number(mese)-1]+'\\b(?! \\d{4})','u');
+        if(corpo.includes(' '+titoloBreve+' ')&&corpo.includes(' '+comune+' ')&&
+            (dataTesto.test(corpo)||(publication.startsWith(anno+'-'+mese+'-')&&dataConAnnoArticolo.test(corpo)))){
+            const immagine=paginaHttps($('meta[property="og:image"]').first().attr('content'),pagina.href);
+            if(immagine&&(' '+normalizza(immagine.pathname.split('/').at(-1))+' ').includes(' '+titoloBreve+' ')){
+                aggiungi(immagine.href,72);
+            }
+        }
+    }
     return candidati;
 }
 
 async function pagineBrave(event,key,fetchWeb,crediti,dominio) {
     const url=new URL('https://api.search.brave.com/res/v1/web/search');
     const data=giorno.format(new Date(event.data_inizio));
-    const titolo='"'+String(event.titolo).replace(/"/gu,'')+'"';
+    const [titoloBreve,artista]=partiTitolo(event.titolo);
+    const titolo='"'+(crediti?String(event.titolo):titoloBreve).replace(/"/gu,'')+'"';
     const termini=crediti ? [titolo,...crediti.slice(0,2),'produzione teatro'] : dominio
-        ? [titolo,event.citta,data.slice(0,4)] : [titolo,event.citta,event.luogo_nome,data.slice(0,4)];
+        ? [titolo,event.citta,data.slice(0,4)] : [titolo,event.citta,artista||event.luogo_nome,data.slice(0,4)];
     if(dominio) termini.unshift('site:'+dominio);
     const query=termini
         .filter(Boolean).join(' ').slice(0,450).split(/\s+/).slice(0,65).join(' ');
-    url.search=new URLSearchParams({q:query,count:'6',country:'IT',search_lang:'it'});
+    url.search=new URLSearchParams({q:query,count:'10',country:'IT',search_lang:'it'});
     const response=await fetchWeb(url,{headers:{Accept:'application/json','X-Subscription-Token':key},
         signal:AbortSignal.timeout(6000),redirect:'error'});
     if(!response.ok) throw new Error('RICERCA_WEB_HTTP_'+response.status);
     const risultato=await response.json();
-    return Array.isArray(risultato.web?.results)?risultato.web.results.slice(0,6):[];
+    return Array.isArray(risultato.web?.results)?risultato.web.results.slice(0,10):[];
 }
 
 export async function cercaCopertineEsterne(db,event,{originale=false,produzione=false,crediti=[],fontiUfficiali=[],

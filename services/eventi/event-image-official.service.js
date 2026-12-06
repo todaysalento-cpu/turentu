@@ -37,6 +37,10 @@ export function hostCopertinaAutorizzato(immagine,pagina,sorgente) {
     const scheda=urlPubblico(pagina);
     if(!url) return null;
     if(url.hostname===sorgente) return url.hostname;
+    if(scheda?.hostname===sorgente&&/^i[0-3]\.wp\.com$/u.test(url.hostname)&&
+        url.pathname.startsWith('/'+sorgente+'/wp-content/uploads/')&&
+        /^\/[a-z0-9.-]+\/wp-content\/uploads\/(?:[a-z0-9_-]+\/)*[a-z0-9_.%-]+\.(?:webp|jpe?g|png)$/iu.test(url.pathname)&&
+        !/%(?:2f|5c|2e)/iu.test(url.pathname)) return url.hostname;
     if(sorgente===PORTALE&&scheda?.hostname===PORTALE&&scheda.pathname.startsWith('/it/eventi/')&&
         url.hostname===ASSET&&url.pathname.startsWith(PATH_ASSET)&&
         !url.search&&/\.(?:webp|jpe?g|png)$/i.test(url.pathname)) return url.hostname;

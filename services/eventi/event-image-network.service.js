@@ -158,7 +158,7 @@ async function readText(value, robots, domains) {
   });
 }
 
-export function createEventImageNetwork({domains=ALLOWED_DOMAINS}={}) {
+export function createEventImageNetwork({domains=ALLOWED_DOMAINS,maxPageCrawlDelay=60}={}) {
   const robotsCache = new Map();
   const pageCache = new Map();
   const lastRequest = new Map();
@@ -223,7 +223,7 @@ export function createEventImageNetwork({domains=ALLOWED_DOMAINS}={}) {
       robots.getCrawlDelay(USER_AGENT) || 0
     );
 
-    if (crawlDelay > 60) {
+    if (crawlDelay > maxPageCrawlDelay) {
       throw new Error('Crawl-delay superiore al limite operativo');
     }
 

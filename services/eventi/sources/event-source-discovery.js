@@ -1,6 +1,8 @@
 import { load } from 'cheerio';
 import { createEventImageNetwork } from '../event-image-network.service.js';
 
+const detailPath = /\/(?:event[io]?|events|appuntamenti|concert[io]|spettacol[io]|sagr[ae])\/[^/]+/iu;
+
 const normalize = text => String(text ?? '').normalize('NFD').replace(/\p{M}/gu, '')
     .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
@@ -61,9 +63,33 @@ function samplePage(html, page, fallbackTitle) {
         }];
     });
     if (events.length) return events;
+
+    for (const node of $('[itemscope][itemtype]').toArray().slice(0, 60)) {
+        const scope = $(node);
+        if (!/(?:^|\/)[A-Za-z]*Event(?:\s|$)/u.test(scope.attr('itemtype') ?? '')) continue;
+        const field = (root, property) => {
+            const element = root.find('[itemprop~="' + property + '"]').first();
+            return element.attr('content') ?? element.attr('datetime') ?? element.attr('src') ??
+                element.attr('href') ?? element.text().trim();
+        };
+        const title = field(scope, 'name');
+        const date = field(scope, 'startDate');
+        if (!title || !date || !Number.isFinite(Date.parse(date))) continue;
+        const venue = scope.find('[itemprop~="location"]').first();
+        const url = publicUrl(field(scope, 'url'), page);
+        events.push({
+            titolo: title.slice(0, 180), data: date.slice(0, 40),
+            comune: field(venue, 'addressLocality').slice(0, 100),
+            sede: (venue.attr('content') ?? (field(venue, 'name') || venue.text().trim())).slice(0, 100),
+            url: url?.hostname === page.hostname ? url.href : page.href,
+            immagine: cover(field(scope, 'image'), page), strutturato: true
+        });
+        if (events.length === 12) break;
+    }
+    if (events.length) return events;
     const title = $('h1').first().text().trim();
     const date = $('main time[datetime], article time[datetime]').first().attr('datetime');
-    const detail = /\/(?:event[io]?|events|concert[io]|spettacol[io])\/[^/]+/iu.test(page.pathname);
+    const detail = detailPath.test(page.pathname);
     if (!detail || !title || !date || !Number.isFinite(Date.parse(date))) return [];
     return [{
         titolo: title.slice(0, 180), data: date.slice(0, 40), comune: '', sede: '', url: page.href,
@@ -92,22 +118,34 @@ function evaluate(events, pages, keywords) {
     };
 }
 
-export async function discoverEventSources(query, { db, key, fetchWeb = fetch,
-    network = createEventImageNetwork }) {
+async function searchBrave(query, key, fetchWeb) {
     const searchUrl = new URL('https://api.search.brave.com/res/v1/web/search');
-    searchUrl.search = new URLSearchParams({ q: query, count: '15', country: 'IT', search_lang: 'it' });
+    searchUrl.search = new URLSearchParams({ q: query, count: '20', country: 'IT', search_lang: 'it' });
     const response = await fetchWeb(searchUrl, {
         headers: { Accept: 'application/json', 'X-Subscription-Token': key },
         signal: AbortSignal.timeout(6000), redirect: 'error'
     });
     if (!response.ok) throw new Error('BRAVE_HTTP_' + response.status);
     const data = await response.json();
+    return (Array.isArray(data.web?.results) ? data.web.results : []).slice(0, 20);
+}
+
+export async function discoverEventSources(query, { db, key, fetchWeb = fetch,
+    network = createEventImageNetwork }) {
+    const searches = await Promise.allSettled([
+        searchBrave(query, key, fetchWeb),
+        searchBrave(query + ' calendario programma locandina', key, fetchWeb)
+    ]);
+    if (searches.every(search => search.status === 'rejected')) throw searches[0].reason;
+    const [main = [], alternative = []] = searches.map(search => search.value);
+    const results = [...Array(Math.max(main.length, alternative.length)).keys()]
+        .flatMap(index => [main[index], alternative[index]]);
     const groups = new Map();
-    for (const result of (Array.isArray(data.web?.results) ? data.web.results : []).slice(0, 15)) {
+    for (const result of results) {
         const page = publicUrl(result?.url);
         if (!page) continue;
         if (!groups.has(page.hostname)) {
-            if (groups.size === 5) continue;
+            if (groups.size === 12) continue;
             groups.set(page.hostname, new Map());
         }
         const pages = groups.get(page.hostname);
@@ -120,18 +158,36 @@ export async function discoverEventSources(query, { db, key, fetchWeb = fetch,
         [domains]
     );
     const known = new Map(rows.map(row => [row.dominio, row]));
-    const reader = network({ domains: new Set(domains) });
+    const reader = network({ domains: new Set(domains), maxPageCrawlDelay: 8 });
     const stopWords = new Set(['eventi', 'evento', 'della', 'delle', 'degli', 'nella', 'nelle', 'prossimi']);
     const keywords = normalize(query).split(' ').filter(word => word.length >= 3 && !stopWords.has(word));
     const sources = await Promise.all([...groups].map(async ([dominio, hits]) => {
         const sample = new Map();
         const pages = [];
-        for (const [url, title] of hits) {
+        const queue = [...hits];
+        const seen = new Set(hits.keys());
+        for (const [url, title] of queue) {
             try {
                 const html = await reader.readPage(url);
-                for (const event of samplePage(html, new URL(url), title)) {
+                const page = new URL(url);
+                const events = samplePage(html, page, title);
+                for (const event of events) {
                     const identity = normalize(event.titolo) + '|' + event.data + '|' + normalize(event.comune || event.sede);
                     if (!sample.has(identity) || !sample.get(identity).immagine) sample.set(identity, event);
+                }
+                if (queue.length < 3 && !events.some(event => event.immagine)) {
+                    const $ = load(html);
+                    const eventLinks = $('main a[href], article a[href], [role="main"] a[href]').toArray();
+                    const links = [...events.map(event => [event.url, event.titolo]),
+                        ...eventLinks.slice(0, 150).map(node => [$(node).attr('href'), $(node).text()])];
+                    for (const [href, label] of links) {
+                        const detail = publicUrl(href, page);
+                        if (!detail || detail.hostname !== dominio || seen.has(detail.href) ||
+                            !detailPath.test(detail.pathname)) continue;
+                        seen.add(detail.href);
+                        queue.push([detail.href, label.trim().slice(0, 180)]);
+                        if (queue.length === 3) break;
+                    }
                 }
                 pages.push({ url, leggibile: true });
             } catch {

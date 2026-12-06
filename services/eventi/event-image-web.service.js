@@ -55,7 +55,7 @@ export function creditiSpettacolo(html,event) {
     const $=load(html);
     if(!titoloProduzione($('h1').first().text(),event)) return [];
     const nomi=new Set();
-    for(const [,riga] of corpoCrediti($).matchAll(/^[ \t]*(?:di e con|con|cast\s*:|regia\s+(?:di\s+)?)[ \t]+([^\n]{3,220})$/gimu)){
+    for(const [,riga] of corpoCrediti($).replace(/\|/gu,'\n').matchAll(/^[ \t]*(?:(?:uno spettacolo )?di e con|con|cast\s*:|regia\s+(?:di\s+)?)[ \t]+([^\n]{3,220})$/gimu)){
         for(const [nome] of riga.matchAll(/\p{Lu}[\p{L}'’.-]+(?:[ \t]+\p{Lu}[\p{L}'’.-]+){1,2}/gu)){
             nomi.add(nome);
         }
@@ -138,7 +138,9 @@ export function immaginiCopertina(html,pagina,event,originale=false) {
 async function pagineBrave(event,key,fetchWeb,crediti,dominio) {
     const url=new URL('https://api.search.brave.com/res/v1/web/search');
     const data=giorno.format(new Date(event.data_inizio));
-    const termini=crediti ? [event.titolo,...crediti.slice(0,3),'produzione teatro compagnia'] : [event.titolo,event.citta,event.luogo_nome,data.slice(0,4),'evento locandina'];
+    const titolo='"'+String(event.titolo).replace(/"/gu,'')+'"';
+    const termini=crediti ? [titolo,...crediti.slice(0,2),'produzione teatro'] : dominio
+        ? [titolo,event.citta,data.slice(0,4)] : [titolo,event.citta,event.luogo_nome,data.slice(0,4)];
     if(dominio) termini.unshift('site:'+dominio);
     const query=termini
         .filter(Boolean).join(' ').slice(0,450).split(/\s+/).slice(0,65).join(' ');
@@ -169,9 +171,11 @@ export async function cercaCopertineEsterne(db,event,{originale=false,produzione
     }else{
         if(!key) return {pagine:[],avviso:'Configura BRAVE_SEARCH_API_KEY per estendere la ricerca al web.'};
         try {
-            const locali=(!produzione&&normalizza(event.citta)==='massafra')
-                ? await pagineBrave(event,key,fetchWeb,null,'visitmassafra.it').catch(()=>[]) : [];
-            const generici=await pagineBrave(event,key,fetchWeb,produzione?crediti:null);
+            const dominio=produzione?null:new Map([['massafra','visitmassafra.it'],['taranto','taranto2mari.it']]).get(normalizza(event.citta));
+            const [locali,generici]=await Promise.all([
+                dominio?pagineBrave(event,key,fetchWeb,null,dominio).catch(()=>[]):[],
+                pagineBrave(event,key,fetchWeb,produzione?crediti:null)
+            ]);
             risultati=[...locali.map(pagina=>({...pagina,ufficiale:true})),...generici];
         }
         catch {return {pagine:[],avviso:'La ricerca web non è disponibile. Riprova tra poco.'};}
@@ -179,6 +183,8 @@ export async function cercaCopertineEsterne(db,event,{originale=false,produzione
     const pagine=new Map();
     for(const risultato of risultati){
         const url=paginaHttps(risultato.url);
+        if(!originale&&url&&(url.pathname==='/'||url.searchParams.get('az')==='caricaEventiAjax'||
+            /\/(?:danonperdere|incontri-culturali)\/?$/iu.test(url.pathname))) continue;
         if(url&&(!produzione||paginaProduzione(url))&&!pagine.has(url.href)) pagine.set(url.href,{
             url:url.href,ufficiale:risultato.ufficiale===true,titolo:String(risultato.title??risultato.titolo??url.hostname).slice(0,180)
         });
@@ -209,7 +215,7 @@ export async function cercaCopertineEsterne(db,event,{originale=false,produzione
         if(visitati.has(pagina.dominio)) continue;
         daLeggere.push(pagina);
         visitati.add(pagina.dominio);
-        if(daLeggere.length===2) break;
+        if(daLeggere.length===4) break;
     }
     await Promise.all(daLeggere.map(async pagina=>{
         const url=new URL(pagina.url);

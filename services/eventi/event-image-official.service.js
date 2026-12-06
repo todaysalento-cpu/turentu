@@ -74,6 +74,21 @@ export function immaginiFontiUfficiali(html,pagina,event,ufficiale=false) {
             if(url) immagini.set(url,{confidenza:96,tipo:null});
         }
     }
+    const titoloScheda=testo($('h1').first().text().split('\u00b7')[0]);
+    if(['www.taranto2mari.it','taranto2mari.it'].includes(pagina.hostname)&&
+        /^\/(?:it\/|en\/)?eventi\/[^/]+\/?$/u.test(pagina.pathname)&&
+        testo(event.citta)==='taranto'&&titolo&&titoloScheda===titolo&&
+        pagina.pathname.replace(/\/$/u,'').endsWith('-'+giorno)&&
+        new RegExp(dataTesto.source+' '+anno+'\\b','iu').test(corpo)&&/\btaranto\b/u.test(corpo)){
+        for(const nodo of $('img[alt][src]').toArray()){
+            const alt=testo($(nodo).attr('alt'));
+            if(alt!==titolo&&!alt.startsWith(titolo+' ')) continue;
+            const url=urlPubblico($(nodo).attr('src'),pagina.href);
+            if(url?.hostname===pagina.hostname&&/^\/uploads\/event-ingest\/[^/]+\.(?:webp|jpe?g|png)$/iu.test(url.pathname)){
+                immagini.set(url.href,{confidenza:95,tipo:null});
+            }
+        }
+    }
     if(ufficiale&&pagina.hostname===COMUNE_MONOPOLI&&pagina.pathname.startsWith('/Vivere-il-Comune/Eventi/')&&
         testo(event.citta)==='monopoli'&&dataTesto.test(corpo)&&corpo.includes(anno)){
         const parole=titolo.split(' ').filter(parola=>parola.length>3);

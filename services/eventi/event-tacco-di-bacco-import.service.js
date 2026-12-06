@@ -15,7 +15,7 @@ function chiave(testo) {
 
 export async function importaTaccoDiBacco(db, anteprima, {applica=false}={}) {
     const riepilogo = {inseribili:0, inseriti:0, gia_importati:0, possibili_duplicati:0,
-        gia_iniziati:0, da_verificare:anteprima.schede_da_verificare.length, esiti:[]};
+        gia_iniziati:0, categorie_aggiornate:0, da_verificare:anteprima.schede_da_verificare.length, esiti:[]};
     await db.query('BEGIN');
     try {
         await db.query("SET LOCAL lock_timeout = '10s'");
@@ -43,11 +43,21 @@ async function importaCandidato(db, candidato) {
         return 'da_verificare';
     }
     if (Date.parse(inizio) <= Date.now()) return 'gia_iniziati';
-    const {rowCount:giaImportato} = await db.query(
-        'SELECT 1 FROM public.eventi_sorgenti_esterne WHERE sorgente=$1 AND riferimento_esterno=$2',
+    const categoria = candidato.categoria ?? 'altro';
+    const {rows:[giaImportato]} = await db.query(
+        'SELECT evento_id FROM public.eventi_sorgenti_esterne WHERE sorgente=$1 AND riferimento_esterno=$2',
         [SORGENTE,candidato.ref]
     );
-    if (giaImportato) return 'gia_importati';
+    if (giaImportato) {
+        if (categoria!=='altro') {
+            const {rowCount} = await db.query(`
+                UPDATE public.eventi SET categoria=$2
+                WHERE id=$1 AND stato='in_attesa' AND COALESCE(NULLIF(TRIM(categoria),''),'altro')='altro'
+            `,[giaImportato.evento_id,categoria]);
+            if (rowCount) return 'categorie_aggiornate';
+        }
+        return 'gia_importati';
+    }
     const titolo = titoloEvento(candidato);
     const {rows:eventi} = await db.query(
         "SELECT titolo, citta FROM public.eventi WHERE (data_inizio AT TIME ZONE 'Europe/Rome')::date=$1::date",
@@ -59,10 +69,10 @@ async function importaCandidato(db, candidato) {
     }
     const {rows:[evento]} = await db.query(`
         INSERT INTO public.eventi (titolo,categoria,descrizione,data_inizio,luogo_nome,citta,stato)
-        SELECT $1,'altro',$2,$3::timestamptz,$4,$5,'in_attesa'
+        SELECT $1,$6,$2,$3::timestamptz,$4,$5,'in_attesa'
         WHERE $3::timestamptz > clock_timestamp()
         RETURNING id
-    `,[titolo,'Fonte: '+candidato.url,inizio,candidato.sede,candidato.comune]);
+    `,[titolo,'Fonte: '+candidato.url,inizio,candidato.sede,candidato.comune,categoria]);
     if (!evento) return 'gia_iniziati';
     await db.query(`
         INSERT INTO public.eventi_sorgenti_esterne (evento_id,sorgente,riferimento_esterno)

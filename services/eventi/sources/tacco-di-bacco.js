@@ -35,6 +35,37 @@ function testoScheda(html) {
     return $.text().replace(/\s+/gu, ' ').trim();
 }
 
+const categorie = new Map([
+    ['musicevent','musica'], ['concerti','musica'], ['classica e lirica','musica'],
+    ['jazz e dintorni','musica'], ['vita notturna','musica'],
+    ['theaterevent','teatro'], ['teatro','teatro'], ['musical','teatro'],
+    ['cabaret & comedy','teatro'], ['danza e balletto','teatro'],
+    ['screeningevent','cinema'], ['cinema','cinema'],
+    ['sportsevent','Sport'], ['eventi sportivi','Sport'],
+    ['foodevent','enogastronomia'], ['enogastronomia','enogastronomia'],
+    ['exhibitionevent','arte'], ['arte e fotografia','arte'],
+    ['festival','festival'], ['escursioni','esperienze'],
+    ['laboratori e workshop','esperienze'], ['mercatini','tradizioni']
+]);
+
+function categoriaScheda($, evento) {
+    for (const valore of [evento?.category, evento?.genre, evento?.['@type']].flat()) {
+        if (typeof valore !== 'string') continue;
+        const categoria = categorie.get(testoScheda(valore).split('/').at(-1).toLowerCase());
+        if (categoria) return categoria;
+    }
+    const elementi = $('h1, img[alt]').toArray();
+    const inizio = elementi.findIndex(elemento => elemento.name==='h1');
+    const etichetteAccessorie = new Set(['eventi per bambini','pet friendly','beneficenza']);
+    for (const elemento of elementi.slice(inizio+1, inizio+6)) {
+        if (inizio<0 || elemento.name!=='img') break;
+        const etichetta = testoScheda($(elemento).attr('alt')).toLowerCase();
+        if (categorie.has(etichetta)) return categorie.get(etichetta);
+        if (!etichetteAccessorie.has(etichetta)) break;
+    }
+    return 'altro';
+}
+
 function oraRiepilogo($) {
     const corpo = $('body').clone();
     corpo.find('script, style, noscript').remove();
@@ -114,7 +145,7 @@ export async function anteprimaTaccoDiBacco({limite=25, adesso=new Date(), fetch
             const ora = sessione.ora ?? oraRiepilogo($);
             const dati = daVerificare({comune, sede, ora});
             candidati.push({
-                ref:'evento:'+id+':'+sessione.giorno, titolo, url, ...sessione, ora, comune, sede,
+                ref:'evento:'+id+':'+sessione.giorno, titolo, url, ...sessione, ora, comune, sede, categoria:categoriaScheda($,evento),
                 esito:dati.length ? 'DA_VERIFICARE' : 'CANDIDATO',
                 dati_da_verificare:dati
             });

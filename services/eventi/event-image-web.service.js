@@ -13,6 +13,22 @@ function paginaHttps(valore,base) {
     return url;
 }
 
+function dominioAndiamo(url) {
+    return url?.hostname==='andiamoinpuglia.it'||url?.hostname==='www.andiamoinpuglia.it';
+}
+
+export function copertinaSpecificaAndiamo(immagine,pagina,event) {
+    const fonte=paginaHttps(pagina);
+    if(!dominioAndiamo(fonte)) return true;
+    const url=paginaHttps(immagine,fonte.href);
+    const titolo=normalizza(event.titolo);
+    if(!dominioAndiamo(url)||titolo.length<4) return false;
+    try {
+        const nome=decodeURIComponent(url.pathname.split('/').at(-1)).replace(/\.[^.]+$/u,'');
+        return (' '+normalizza(nome)+' ').includes(' '+titolo+' ');
+    } catch {return false;}
+}
+
 function eventiJson(value) {
     if(Array.isArray(value)) return value.flatMap(eventiJson);
     if(!value||typeof value!=='object') return [];
@@ -89,7 +105,9 @@ export function immaginiCopertina(html,pagina,event,originale=false) {
     let metadatiEvento=false;
     function aggiungi(valore,confidenza) {
         const url=paginaHttps(valore,pagina.href);
-        if(url?.hostname===pagina.hostname) candidati.set(url.href,confidenza);
+        if(url?.hostname===pagina.hostname&&copertinaSpecificaAndiamo(url.href,pagina.href,event)){
+            candidati.set(url.href,confidenza);
+        }
     }
     for(const nodo of $('script[type="application/ld+json"]').toArray()){
         let records;

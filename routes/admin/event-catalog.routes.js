@@ -1,4 +1,4 @@
-import { cercaCopertineEsterne } from '../../services/eventi/event-image-web.service.js';
+import { cercaCopertineEsterne, copertinaSpecificaAndiamo } from '../../services/eventi/event-image-web.service.js';
 import { searchEventImages } from '../../services/eventi/event-image-search.service.js';
 import { registraImmaginiRegionali } from '../../services/eventi/event-image-weareinpuglia.service.js';
 import { pool } from '../../db/db.js';
@@ -104,7 +104,8 @@ export function registraGestioneEventi(router, { db=pool, salvaCopertina=publish
                 LEFT JOIN public.event_image_sources s ON s.id=c.source_id
                 WHERE c.evento_id=$1 AND c.stato IN ('pending','approved')
                 ORDER BY fonte_autorizzata DESC,foto_produzione ASC,c.confidenza DESC NULLS LAST,c.id DESC LIMIT 20
-            `,[id])).rows;
+            `,[id])).rows.filter(copertina=>
+                copertinaSpecificaAndiamo(copertina.immagine_originale_url,copertina.pagina_url,evento));
             let candidate=await leggiCandidate();
             const pubblicazioneAbilitata=process.env.EVENT_IMAGE_REMOTE_PUBLISH_ENABLED==='true';
             const haImportabili=()=>candidate.some(copertina=>copertina.fonte_autorizzata);

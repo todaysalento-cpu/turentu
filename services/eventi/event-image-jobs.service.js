@@ -78,8 +78,8 @@ export async function createPublicationJob({
 
       if (!['pending', 'approved'].includes(row.stato)) {
         motivo = 'Stato candidata non valido';
-      } else if (row.stato_evento !== 'approvato') {
-        motivo = 'Evento non approvato';
+      } else if (!['approvato','in_attesa'].includes(row.stato_evento)) {
+        motivo = 'Evento non idoneo all’importazione della copertina';
       } else if (String(row.immagine_url || '').trim()) {
         motivo = 'Evento gia provvisto di copertina';
       } else if (

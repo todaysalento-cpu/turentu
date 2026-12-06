@@ -45,7 +45,8 @@ export async function publishEventImage(
     const { rows } = await client.query(`
       SELECT
         c.*,
-        e.immagine_url AS copertina_attuale
+        e.immagine_url AS copertina_attuale,
+        e.stato AS stato_evento
       FROM public.event_image_candidates c
       JOIN public.eventi e
         ON e.id = c.evento_id
@@ -76,6 +77,10 @@ export async function publishEventImage(
       throw new Error(
         'Candidata non approvata o diritti non verificati'
       );
+    }
+
+    if (!['approvato','in_attesa'].includes(candidate.stato_evento)) {
+      throw new Error('Evento non idoneo all’importazione della copertina');
     }
 
     if (candidate.copertina_attuale?.trim()) {

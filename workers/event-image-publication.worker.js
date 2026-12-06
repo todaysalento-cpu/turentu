@@ -104,7 +104,7 @@ async function processItem(client, item) {
   }
 
   if (
-    candidate.stato_evento !== 'approvato' ||
+    !['approvato','in_attesa'].includes(candidate.stato_evento) ||
     String(candidate.immagine_url || '').trim()
   ) {
     return finishItem(

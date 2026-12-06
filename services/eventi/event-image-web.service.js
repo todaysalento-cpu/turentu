@@ -170,9 +170,14 @@ async function pagineBrave(event,key,fetchWeb,crediti,dominio) {
     const url=new URL('https://api.search.brave.com/res/v1/web/search');
     const data=giorno.format(new Date(event.data_inizio));
     const [titoloBreve,artista]=partiTitolo(event.titolo);
-    const titolo='"'+(crediti?String(event.titolo):titoloBreve).replace(/"/gu,'')+'"';
+    const citazione=titoloBreve.match(/[«“]([^»”]{5,100})[»”]/u)?.[1];
+    const titoloPulito=titoloBreve.replace(/\s*\([^()]*\)\s*$/u,'').trim();
+    const nucleo=citazione||titoloPulito.replace(/^[^:]{1,35}:\s*/u,'');
+    const titolo=crediti||dominio ? '"'+String(crediti?event.titolo:titoloBreve).replace(/"/gu,'')+'"'
+        : nucleo===titoloBreve&&nucleo.split(/\s+/u).length<=5?'"'+nucleo.replace(/"/gu,'')+'"':nucleo;
+    const comune=String(event.citta??'').replace(/\bS\.\s*(?=\p{Lu})/gu,'San ');
     const termini=crediti ? [titolo,...crediti.slice(0,2),'produzione teatro'] : dominio
-        ? [titolo,event.citta,data.slice(0,4)] : [titolo,event.citta,artista||event.luogo_nome,data.slice(0,4)];
+        ? [titolo,event.citta,data.slice(0,4)] : [titolo,comune,artista||event.luogo_nome,data.slice(0,4)];
     if(dominio) termini.unshift('site:'+dominio);
     const query=termini
         .filter(Boolean).join(' ').slice(0,450).split(/\s+/).slice(0,65).join(' ');

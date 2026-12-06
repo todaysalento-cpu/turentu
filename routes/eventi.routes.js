@@ -20,6 +20,15 @@ cloudinary.config({
 // 1. API: Cerca Eventi (PUBBLICA - Non richiede auth)
 // ==========================================
 router.get('/search', async (req, res) => {
+  const paginata = req.query.limit !== undefined || req.query.offset !== undefined;
+  const parsePagina = (valore, predefinito) => valore === undefined ? predefinito :
+    typeof valore === 'string' && /^\d+$/.test(valore) ? Number(valore) : NaN;
+  const limite = parsePagina(req.query.limit, 50);
+  const offset = parsePagina(req.query.offset, 0);
+  if (!Number.isSafeInteger(limite) || limite < 1 || limite > 100 ||
+      !Number.isSafeInteger(offset) || offset < 0 || offset > 50000) {
+    return res.status(400).json({ success: false, error: 'Paginazione eventi non valida' });
+  }
   const client = await pool.connect();
   try {
     const { 
@@ -89,7 +98,7 @@ router.get('/search', async (req, res) => {
     query += ` AND COALESCE(data_fine, data_inizio) > NOW()`;
 
     if (categoria && categoria !== 'all' && categoria !== 'Tutti') {
-      query += ` AND LOWER(categoria) = LOWER($${paramIndex})`;
+      query += ` AND LOWER(TRIM(categoria)) = LOWER(TRIM($${paramIndex}))`;
       queryParams.push(categoria);
       paramIndex++;
     }
@@ -111,7 +120,8 @@ router.get('/search', async (req, res) => {
       }
     }
 
-    query += ` ORDER BY data_inizio ASC LIMIT 50;`;
+    query += ` ORDER BY data_inizio ASC, id ASC LIMIT $${paramIndex++} OFFSET $${paramIndex};`;
+    queryParams.push(limite + (paginata ? 1 : 0), offset);
 
     console.log("🛠️ [API /events/search] Query SQL generata:\n", query);
     console.log("📦 [API /events/search] Parametri passati alla query:", queryParams);
@@ -122,8 +132,9 @@ router.get('/search', async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      count: rows.length,
-      data: rows,
+      count: Math.min(rows.length, limite),
+      data: rows.slice(0, limite),
+      ...(paginata && { next_offset: rows.length > limite ? offset + limite : null }),
     });
 
   } catch (err) {

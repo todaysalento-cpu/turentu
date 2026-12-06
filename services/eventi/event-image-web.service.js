@@ -351,7 +351,8 @@ async function cercaPagineCopertine(db,event,{originale=false,produzione=false,c
     const visitati=new Set();
     for(const pagina of analizzabili){
         const indirizzo = new URL(pagina.url);
-        const chiave = process.env.EVENT_COVER_ENGINE_V2_ENABLED === 'true' && pagina.ufficiale
+        const schedaPalaflorio = indirizzo.hostname === 'www.palaflorio.it' && /^\/eventi\/[^/]+\/?$/u.test(indirizzo.pathname);
+        const chiave = process.env.EVENT_COVER_ENGINE_V2_ENABLED === 'true' && (pagina.ufficiale || schedaPalaflorio)
             ? indirizzo.pathname.replace(/\/$/u, '') + '@' + pagina.dominio : pagina.dominio;
         if(visitati.has(chiave)) continue;
         daLeggere.push(pagina);
@@ -388,7 +389,8 @@ async function cercaPagineCopertine(db,event,{originale=false,produzione=false,c
                 if(!proposte.has(href)) proposte.set(href,proposta);
             }
         }
-        if(process.env.EVENT_COVER_ENGINE_V2_ENABLED === 'true' && pagina.ufficiale && !produzione){
+        const schedaPalaflorio = url.hostname === 'www.palaflorio.it' && /^\/eventi\/[^/]+\/?$/u.test(url.pathname);
+        if(process.env.EVENT_COVER_ENGINE_V2_ENABLED === 'true' && (pagina.ufficiale || schedaPalaflorio) && !produzione){
             for(const [href,confidenza] of extractOfficialEventCovers(html,url,event,hostCopertinaAutorizzato)){
                 if(!proposte.has(href)) proposte.set(href,{confidenza,tipo:null});
             }

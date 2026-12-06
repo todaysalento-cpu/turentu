@@ -17,7 +17,10 @@ export function extractOfficialEventCovers(html, page, event, authorizeHost) {
 
   const $ = load(html);
   $('nav, footer, aside, script, style, [role="navigation"]').remove();
-  const heading = $('h1, h2').filter((_, node) => normalize($(node).text()) === title).first();
+  const heading = $('h1, h2').filter((_, node) => {
+    const headingTitle = normalize($(node).text());
+    return headingTitle === title || (title.length >= 8 && headingTitle.startsWith(title+' '));
+  }).first();
   if (!heading.length) return candidates;
 
   const eventDate = normalize(italianDate.format(date));
@@ -27,9 +30,9 @@ export function extractOfficialEventCovers(html, page, event, authorizeHost) {
   const main = heading.closest('main, [role="main"], article');
   const scope = main.length ? main : $('body');
   const eventNodes = [];
-  for (const node of scope.find('h1,h2,h3,p,div,time,img,picture source,[style]').toArray()) {
+  for (const node of scope.find('h1,h2,h3,h4,h5,h6,p,div,time,img,picture source,[style]').toArray()) {
     const element = $(node);
-    if (/^h[1-3]$/u.test(node.name) && /^(?:scopri gli altri eventi|eventi correlati|altri eventi)\b/u.test(normalize(element.text()))) break;
+    if (/^h[1-6]$/u.test(node.name) && /^(?:scopri gli altri eventi|eventi correlati|altri eventi)\b/u.test(normalize(element.text()))) break;
     eventNodes.push(node);
   }
   const content = normalize(eventNodes.filter(node => !$(node).children().length)

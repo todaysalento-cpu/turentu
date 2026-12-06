@@ -1,3 +1,4 @@
+import {discoverEventSources} from '../../services/eventi/sources/event-source-discovery.js';
 import {pool} from '../../db/db.js';
 import {candidatoImportabile,importaEventiFonte} from '../../services/eventi/event-tacco-di-bacco-import.service.js';
 import { registraGestioneEventi } from './event-catalog.routes.js';
@@ -7,6 +8,25 @@ import {fonteAnteprimaDisponibile,leggiAnteprimaEventi} from '../../services/eve
 const router = express.Router();
 registraGestioneEventi(router);
 const cache = new Map();
+let ricercaFontiInCorso = false;
+
+router.post('/discovery',async (req,res,next)=>{
+    const query=typeof req.body?.query==='string'?req.body.query.trim():'';
+    if(query.length<3||query.length>150) return res.status(400).json({message:'Inserisci da 3 a 150 caratteri.'});
+    const key=process.env.BRAVE_SEARCH_API_KEY;
+    if(!key) return res.status(503).json({message:'Chiave Brave Search non configurata.'});
+    if(ricercaFontiInCorso) return res.status(429).json({message:'Una ricerca fonti è già in corso. Riprova tra poco.'});
+    ricercaFontiInCorso=true;
+    res.set('Cache-Control','private, no-store');
+    try {
+        const fonti=await discoverEventSources(query,{db:pool,key});
+        return res.json({success:true,fonti});
+    } catch(error) {
+        return next(error);
+    } finally {
+        ricercaFontiInCorso=false;
+    }
+});
 
 router.get('/anteprima/:fonte',async (req,res)=>{
     const {fonte}=req.params;

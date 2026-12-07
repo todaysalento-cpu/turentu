@@ -60,11 +60,11 @@ export function calculateCoverQualityScore(m) {
     // Pesi del collaudo locale V3.
 
     const localComponents = [
-        [m.compositionScore, 20],
-        [m.visualDensityScore, 20],
-        [m.thumbnailClarityScore, 15],
-        [m.colorBalanceScore, 15],
-        [m.contrastScore, 10],
+        [m.compositionScore, 25],
+        [m.visualDensityScore, 15],
+        [m.thumbnailClarityScore, 25],
+        [m.colorBalanceScore, 10],
+        [m.contrastScore, 5],
         [m.borderScore, 5],
         [m.resolutionScore, 5],
         [m.sharpnessScore, 5],

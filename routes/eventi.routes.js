@@ -307,10 +307,17 @@ if (rankingEnabled) {
 
       FROM filtered_events e
 
-      LEFT JOIN public.event_cover_quality_results q
-        ON q.evento_id = e.id
-        AND q.immagine_url = e.immagine_url
-        AND q.quality_version = ${versionIndex}
+      LEFT JOIN LATERAL (
+  SELECT r.*
+  FROM public.event_cover_quality_results r
+  WHERE r.evento_id = e.id
+    AND r.immagine_url = e.immagine_url
+    AND r.quality_version IN ($${versionIndex}, '3.0.0')
+  ORDER BY CASE WHEN r.quality_metrics->>'scoringVersion' = r.quality_version AND r.quality_metrics->>'visualCoverage' = '100' AND CASE WHEN jsonb_typeof(r.quality_metrics->'visualScore') = 'number' THEN (r.quality_metrics->>'visualScore')::numeric BETWEEN 0 AND 100 ELSE FALSE END THEN 0 ELSE 1 END,
+    CASE WHEN r.quality_version = $${versionIndex} THEN 0 ELSE 1 END,
+    r.analyzed_at DESC
+  LIMIT 1
+) q ON TRUE
     ),
 
     scored_events AS (

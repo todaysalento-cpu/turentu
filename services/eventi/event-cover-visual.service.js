@@ -1,7 +1,7 @@
 
 import sharp from 'sharp';
 
-export const LOCAL_VISUAL_VERSION = '1.1.0';
+export const LOCAL_VISUAL_VERSION = '1.2.0';
 
 const clamp = (v, min = 0, max = 100) =>
     Math.max(min, Math.min(max, v));
@@ -381,7 +381,8 @@ async function prepareContent(buffer) {
 
         if (
             trimmed.info.width >= 64 &&
-            trimmed.info.height >= 64
+            trimmed.info.height >= 64 &&
+            (trimmed.info.width * trimmed.info.height) / (original.info.width * original.info.height) >= 0.40
         ) {
             contentBuffer = trimmed.data;
 
@@ -560,7 +561,8 @@ export async function analyzeLocalVisualQuality(
         Math.max(
             0,
             25 - t.contrast
-        ) * 1.2
+        ) * 1.2 -
+        Math.max(0, 0.025 - t.edgeDensity) * 2000
     );
 
     // 5. Complessita cromatica.
@@ -570,12 +572,12 @@ export async function analyzeLocalVisualQuality(
 
         Math.max(
             0,
-            f.significantColors - 3
+            f.significantColors - 2
         ) * 9 -
 
         Math.max(
             0,
-            f.saturatedRatio - 0.35
+            f.saturatedRatio - 0.25
         ) * 65
     );
 
@@ -586,12 +588,12 @@ export async function analyzeLocalVisualQuality(
 
         Math.max(
             0,
-            40 - f.contrast
+            65 - f.contrast
         ) * 1.5 -
 
         Math.max(
             0,
-            130 - f.dynamicRange
+            190 - f.dynamicRange
         ) * 0.25 -
 
         Math.max(
@@ -608,7 +610,7 @@ export async function analyzeLocalVisualQuality(
     // 7. Incidenza dei margini bianchi.
 
     const borderScore = score(
-        100 - borderRatio * 220
+        100 - Math.max(0, borderRatio - 0.10) * 110
     );
 
     return {

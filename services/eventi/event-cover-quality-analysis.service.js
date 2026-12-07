@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { LOCAL_VISUAL_VERSION } from './event-cover-visual.service.js';
 import { analyzeLocalVisualQuality } from './event-cover-visual.service.js';
 
 import {
@@ -17,6 +19,25 @@ import {
     reserveCoverQualityAIRequest
 } from './event-cover-quality-queue.service.js';
 
+const visualCache = new Map();
+const VISUAL_CACHE_LIMIT = 512;
+
+async function getCachedLocalVisual(buffer) {
+    const key = LOCAL_VISUAL_VERSION + ':' + createHash('sha256').update(buffer).digest('hex');
+    if (visualCache.has(key)) {
+        const cached = visualCache.get(key);
+        visualCache.delete(key);
+        visualCache.set(key, cached);
+        return { ...structuredClone(cached), localVisualCacheHit: true };
+    }
+    const result = await analyzeLocalVisualQuality(buffer);
+    visualCache.set(key, structuredClone(result));
+    while (visualCache.size > VISUAL_CACHE_LIMIT) {
+        visualCache.delete(visualCache.keys().next().value);
+    }
+    return { ...result, localVisualCacheHit: false };
+}
+
 export async function analyzeEventCover(
     db,
     buffer,
@@ -34,8 +55,7 @@ export async function analyzeEventCover(
         process.env.EVENT_COVER_QUALITY_LOCAL_VISUAL_ENABLED
             === 'true'
     ) {
-        localVisual =
-            await analyzeLocalVisualQuality(buffer);
+        localVisual = await getCachedLocalVisual(buffer);
     }
 
     let ai = null;

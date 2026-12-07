@@ -217,8 +217,8 @@ async function processJob(db, job) {
     if (
         event.technical_score != null &&
         event.quality_metrics &&
-        event.asset_quality_version ===
-            COVER_QUALITY_VERSION
+        ['3.0.0', COVER_QUALITY_VERSION].includes(event.asset_quality_version) &&
+        ['resolutionScore', 'cropScore', 'sharpnessScore'].every(key => Number.isFinite(event.quality_metrics[key]) && event.quality_metrics[key] >= 0 && event.quality_metrics[key] <= 100)
     ) {
         technical = {
             technicalScore:
@@ -323,7 +323,7 @@ async function processJob(db, job) {
             await deferJob(db, job.id);
 
             console.warn(
-                '[COVER QUALITY V3]',
+                '[COVER QUALITY V3.1]',
                 'Autorizzazione modificata:',
                 event.id
             );
@@ -441,7 +441,7 @@ async function processJob(db, job) {
         await deferJob(db, job.id);
 
         console.log(
-            '[COVER QUALITY V3]',
+            '[COVER QUALITY V3.1]',
             'Evento:', event.id,
             'Analisi tecnica salvata.',
             'AI rinviata per budget.'
@@ -458,7 +458,7 @@ async function processJob(db, job) {
     );
 
     console.log(
-        '[COVER QUALITY V3]',
+        '[COVER QUALITY V3.1]',
 
         'Evento:',
         event.id,
@@ -553,7 +553,7 @@ async function runWorker() {
 
             } catch (error) {
                 console.error(
-                    '[COVER QUALITY V3]',
+                    '[COVER QUALITY V3.1]',
                     'Job:',
                     job.id,
                     error.message
@@ -599,7 +599,7 @@ async function runWorker() {
 
             } catch (error) {
                 console.error(
-                    '[CANDIDATE QUALITY V3]',
+                    '[CANDIDATE QUALITY V3.1]',
                     job.id,
                     error.message
                 );
@@ -615,7 +615,7 @@ async function runWorker() {
     } catch (error) {
 
         console.error(
-            '[COVER QUALITY V3] Worker:',
+            '[COVER QUALITY V3.1] Worker:',
             error.message
         );
 
@@ -660,7 +660,7 @@ export function startEventCoverQualityWorker() {
     started = true;
 
     console.log(
-        '[COVER QUALITY V3] Worker avviato.',
+        '[COVER QUALITY V3.1] Worker avviato.',
         'Versione:',
         COVER_QUALITY_VERSION
     );

@@ -114,10 +114,17 @@ router.get('/catalogo', async (_req,res,next)=>{
         ` : '';
 
         const qualityJoin = qualityEnabled ? `
-            LEFT JOIN public.event_cover_quality_results q
-              ON q.evento_id=e.id
-             AND q.immagine_url=e.immagine_url
-             AND q.quality_version=$1
+            LEFT JOIN LATERAL (
+  SELECT r.*
+  FROM public.event_cover_quality_results r
+  WHERE r.evento_id = e.id
+    AND r.immagine_url = e.immagine_url
+    AND r.quality_version IN ($1, '3.0.0')
+  ORDER BY CASE WHEN r.quality_metrics->>'scoringVersion' = r.quality_version AND r.quality_metrics->>'visualCoverage' = '100' AND CASE WHEN jsonb_typeof(r.quality_metrics->'visualScore') = 'number' THEN (r.quality_metrics->>'visualScore')::numeric BETWEEN 0 AND 100 ELSE FALSE END THEN 0 ELSE 1 END,
+    CASE WHEN r.quality_version = $1 THEN 0 ELSE 1 END,
+    r.analyzed_at DESC
+  LIMIT 1
+) q ON TRUE
         ` : '';
 
         const {rows}=await db.query(`

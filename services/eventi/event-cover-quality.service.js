@@ -5,7 +5,7 @@ import {
 import sharp from 'sharp';
 import { createHash } from 'node:crypto';
 
-export const COVER_QUALITY_VERSION = '3.0.0';
+export const COVER_QUALITY_VERSION = '3.1.0';
 
 const clamp = (value) =>
     Math.max(0, Math.min(100, Math.round(value)));

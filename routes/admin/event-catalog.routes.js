@@ -1,3 +1,4 @@
+import { registraCategorieEventi } from './event-category.routes.js';
 import { inspectCoverReuse } from '../../services/eventi/event-cover-duplicate.service.js';
 import {
     rankCoverCandidates,
@@ -11,10 +12,11 @@ import { registraImmaginiRegionali } from '../../services/eventi/event-image-wea
 import { pool } from '../../db/db.js';
 import { publishManualEventImage } from '../../services/eventi/event-image-manual.service.js';
 
-const campi = 'id, titolo, categoria, data_inizio, data_fine, luogo_nome, citta, stato, immagine_url';
+const campi = 'id, titolo, categoria, data_inizio, data_fine, luogo_nome, citta, stato, immagine_url, categoria_originale, categoria_normalizzata, sottocategoria_normalizzata, categoria_confidence, categoria_metodo, categoria_bloccata, categoria_versione';
 const idValido = id => /^[1-9][0-9]{0,9}$/.test(id) && Number(id) <= 2147483647;
 
 export function registraGestioneEventi(router, { db=pool, salvaCopertina=publishManualEventImage, cercaRegionali=registraImmaginiRegionali, cercaSpettacoli=searchEventImages, cercaEsterne=cercaCopertineEsterne }={}) {
+registraCategorieEventi(router, { db });
 router.get('/catalogo', async (_req,res,next)=>{
     try {
         const qualityEnabled =

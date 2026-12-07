@@ -217,3 +217,75 @@ export async function downloadCandidateImage(
     host
   );
 }
+export async function downloadCandidateImageForQuality(
+    candidateId,
+    db = pool
+) {
+    const { rows } = await db.query(`
+        SELECT
+            c.*,
+            s.dominio,
+            s.download_abilitato,
+            s.analisi_qualita_abilitata,
+            s.licenza AS licenza_fonte,
+            s.verificato_il
+        FROM public.event_image_candidates c
+        JOIN public.event_image_sources s
+          ON s.id = c.source_id
+        WHERE c.id = $1
+    `,[candidateId]);
+
+    const candidate = rows[0];
+
+    if (!candidate) {
+        throw new Error('Candidata non trovata');
+    }
+
+    if (
+        !candidate.download_abilitato ||
+        !candidate.analisi_qualita_abilitata ||
+        !candidate.licenza_fonte?.trim() ||
+        !candidate.verificato_il
+    ) {
+        throw new Error(
+            'Fonte non autorizzata alla valutazione'
+        );
+    }
+
+    if (!['pending','approved'].includes(candidate.stato)) {
+        throw new Error('Stato candidata non valido');
+    }
+
+    const host = hostCopertinaAutorizzato(
+        candidate.immagine_originale_url,
+        candidate.pagina_url,
+        candidate.dominio
+    );
+
+    if (!host) {
+        throw new Error('URL immagine non consentito');
+    }
+
+    if (!networks.has(host)) {
+        networks.set(
+            host,
+            createEventImageNetwork({
+                domains: new Set([host])
+            })
+        );
+    }
+
+    await networks.get(host).checkImageAccess(
+        candidate.immagine_originale_url,
+        'Turentu-EventImages/1.0'
+    );
+
+    const buffer = await downloadImage(
+        candidate.immagine_originale_url,
+        host
+    );
+
+    await inspectCoverImage(buffer);
+
+    return buffer;
+}

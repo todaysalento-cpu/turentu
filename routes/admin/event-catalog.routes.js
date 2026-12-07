@@ -1,3 +1,9 @@
+import { inspectCoverReuse } from '../../services/eventi/event-cover-duplicate.service.js';
+import {
+    rankCoverCandidates,
+    recommendCoverCandidate
+} from '../../services/eventi/event-cover-quality-ranking.service.js';
+import { COVER_QUALITY_VERSION } from '../../services/eventi/event-cover-quality.service.js';
 import { cercaCopertineEsterne, copertinaSpecificaAndiamo } from '../../services/eventi/event-image-web.service.js';
 import { searchEventImages } from '../../services/eventi/event-image-search.service.js';
 import { registraImmaginiRegionali } from '../../services/eventi/event-image-weareinpuglia.service.js';
@@ -8,22 +14,57 @@ const campi = 'id, titolo, categoria, data_inizio, data_fine, luogo_nome, citta,
 const idValido = id => /^[1-9][0-9]{0,9}$/.test(id) && Number(id) <= 2147483647;
 
 export function registraGestioneEventi(router, { db=pool, salvaCopertina=publishManualEventImage, cercaRegionali=registraImmaginiRegionali, cercaSpettacoli=searchEventImages, cercaEsterne=cercaCopertineEsterne }={}) {
-    router.get('/catalogo', async (_req,res,next)=>{
-        try {
-            const {rows}=await db.query(`
-                SELECT ${campi}, ARRAY(
-                    SELECT DISTINCT s.sorgente FROM public.eventi_sorgenti_esterne s
-                    WHERE s.evento_id=e.id AND NULLIF(TRIM(s.sorgente),'') IS NOT NULL
-                    ORDER BY s.sorgente
-                ) AS fonti
-                FROM public.eventi e
-                WHERE stato IN ('in_attesa','approvato') AND COALESCE(data_fine,data_inizio)>NOW()
-                ORDER BY data_inizio,id
-            `);
-            res.set('Cache-Control','private, no-store');
-            return res.json({success:true,data:rows});
-        } catch(error){ return next(error); }
-    });
+router.get('/catalogo', async (_req,res,next)=>{
+    try {
+        const qualityEnabled =
+            process.env.EVENT_COVER_QUALITY_ENABLED === 'true';
+
+        const qualityFields = qualityEnabled ? `
+            ,q.quality_score AS cover_quality_score
+            ,q.technical_score AS cover_technical_score
+            ,q.aesthetic_score AS cover_aesthetic_score
+            ,q.relevance_score AS cover_relevance_score
+            ,q.provisional_score AS cover_provisional_score
+            ,COALESCE(q.coverage,0) AS cover_quality_coverage
+            ,COALESCE(q.quality_status,'pending') AS cover_quality_status
+            ,q.quality_metrics AS cover_quality_metrics
+            ,q.analyzed_at AS cover_quality_analyzed_at
+        ` : '';
+
+        const qualityJoin = qualityEnabled ? `
+            LEFT JOIN public.event_cover_quality_results q
+              ON q.evento_id=e.id
+             AND q.immagine_url=e.immagine_url
+             AND q.quality_version=$1
+        ` : '';
+
+        const {rows}=await db.query(`
+            SELECT ${campi.split(',').map(c=>'e.'+c.trim()).join(', ')},
+            ARRAY(
+                SELECT DISTINCT s.sorgente
+                FROM public.eventi_sorgenti_esterne s
+                WHERE s.evento_id=e.id
+                  AND NULLIF(TRIM(s.sorgente),'') IS NOT NULL
+                ORDER BY s.sorgente
+            ) AS fonti
+            ${qualityFields}
+            FROM public.eventi e
+            ${qualityJoin}
+            WHERE e.stato IN ('in_attesa','approvato')
+              AND COALESCE(e.data_fine,e.data_inizio)>NOW()
+            ORDER BY e.data_inizio,e.id
+        `, qualityEnabled ? [COVER_QUALITY_VERSION] : []);
+
+        res.set('Cache-Control','private, no-store');
+
+        return res.json({
+            success:true,
+            data:rows
+        });
+    } catch(error){
+        return next(error);
+    }
+});
 
     router.post('/catalogo/:id/pubblica', async (req,res,next)=>{
         const {id}=req.params;
@@ -94,9 +135,24 @@ export function registraGestioneEventi(router, { db=pool, salvaCopertina=publish
             if(evento.immagine_url?.trim()||!['in_attesa','approvato'].includes(evento.stato)){
                 return res.status(409).json({message:'La ricerca è disponibile per eventi senza copertina.'});
             }
-            const leggiCandidate=async()=> (await db.query(`
+            const leggiCandidate=async()=> {
+    const candidateDisponibili = (await db.query(`
                 SELECT c.id,c.titolo_immagine,c.pagina_url,c.immagine_originale_url,
-                       s.nome AS fonte,s.licenza,c.confidenza,
+                    s.nome AS fonte,s.licenza,c.confidenza,
+${process.env.EVENT_COVER_QUALITY_ENABLED === 'true' ? `
+   c.quality_score,
+c.technical_score,
+c.aesthetic_score,
+c.relevance_score,
+c.provisional_score,
+c.quality_coverage,
+c.quality_status,
+c.quality_version,
+s.analisi_qualita_abilitata,
+s.analisi_ai_abilitata,
+    c.quality_metrics,
+    c.quality_analyzed_at,
+` : ''}
                        (c.note IS NOT DISTINCT FROM 'COPERTINA_TOUR') AS copertina_tour,
                        (c.note IS NOT DISTINCT FROM 'FOTO_ARTISTA') AS foto_artista,
                        (c.note IS NOT DISTINCT FROM 'FOTO_PRODUZIONE') AS foto_produzione,
@@ -107,11 +163,45 @@ export function registraGestioneEventi(router, { db=pool, salvaCopertina=publish
                 LEFT JOIN public.event_image_sources s ON s.id=c.source_id
                 WHERE c.evento_id=$1 AND c.stato IN ('pending','approved')
                 ORDER BY fonte_autorizzata DESC,foto_artista ASC,copertina_tour ASC,manifesto_rassegna ASC,foto_produzione ASC,c.confidenza DESC NULLS LAST,c.id DESC LIMIT 20
-            `,[id])).rows.filter(copertina=>
-                copertinaSpecificaAndiamo(copertina.immagine_originale_url,copertina.pagina_url,evento));
+        `,[id])).rows.filter(copertina=>
+    copertinaSpecificaAndiamo(
+        copertina.immagine_originale_url,
+        copertina.pagina_url,
+        evento
+    )
+);
+
+if (
+    process.env.EVENT_COVER_DUPLICATE_GUARD_ENABLED !== 'true'
+) {
+    return candidateDisponibili;
+}
+
+return Promise.all(
+    candidateDisponibili.map(async copertina => {
+        const reuse = await inspectCoverReuse(db, {
+            eventoId: id,
+            originalUrl: copertina.immagine_originale_url
+        });
+
+        return {
+            ...copertina,
+            duplicate_status: reuse.status,
+            duplicate_related_events: reuse.relatedEvents,
+            duplicate_different_titles: reuse.differentTitles,
+            duplicate_blocked:
+                reuse.blocked ||
+                reuse.status === 'review_required'
+        };
+    })
+);
+};
             let candidate=await leggiCandidate();
             const pubblicazioneAbilitata=process.env.EVENT_IMAGE_REMOTE_PUBLISH_ENABLED==='true';
-            const haImportabili=()=>candidate.some(copertina=>copertina.fonte_autorizzata);
+const candidataIdonea = copertina =>
+    copertina.fonte_autorizzata &&
+    !copertina.duplicate_blocked;
+const haImportabili=()=>candidate.some(candidataIdonea);
             let avviso=null;
             const pagine=new Map();
             const diagnosticaCopertine=[];
@@ -145,13 +235,29 @@ export function registraGestioneEventi(router, { db=pool, salvaCopertina=publish
                 }
                 candidate=await leggiCandidate();
             }
-            const haLocandina=()=>candidate.some(copertina=>copertina.fonte_autorizzata&&!copertina.manifesto_rassegna&&!copertina.foto_produzione&&!copertina.copertina_tour&&!copertina.foto_artista);
+            const haLocandina=()=>candidate.some(copertina=>candidataIdonea(copertina)&&!copertina.manifesto_rassegna&&!copertina.foto_produzione&&!copertina.copertina_tour&&!copertina.foto_artista);
             if(!haLocandina()&&fontiUfficiali.length) await cercaPagine(false,false,true);
             if(!haLocandina()&&(!braveImagesV2||!fontiUfficiali.length)) await cercaPagine(false);
             if(!haLocandina()&&!candidate.some(copertina=>copertina.fonte_autorizzata&&copertina.foto_produzione)&&crediti.length>=2) await cercaPagine(false,true);
-            return res.json({success:true,candidate,avviso,pagine_web:[...pagine.values()],
+const qualityEnabled =
+    process.env.EVENT_COVER_QUALITY_ENABLED === 'true';
+
+if (qualityEnabled) {
+    candidate = rankCoverCandidates(candidate);
+}
+
+const consigliata = qualityEnabled
+    ? recommendCoverCandidate(candidate)
+    : candidate.find(copertina =>
+    candidataIdonea(copertina) &&
+!copertina.foto_artista
+    );
+return res.json({success:true,candidate,avviso,pagine_web:[...pagine.values()],
                 ...(braveImagesV2?{diagnostica_copertine:diagnosticaCopertine}:{}),
-                candidata_consigliata_id:pubblicazioneAbilitata?(candidate.find(copertina=>copertina.fonte_autorizzata&&!copertina.foto_artista)?.id??null):null,
+               candidata_consigliata_id:
+    pubblicazioneAbilitata
+        ? (consigliata?.id ?? null)
+        : null,
                 pubblicazione_abilitata:pubblicazioneAbilitata});
         } catch(error){return next(error);}
     });

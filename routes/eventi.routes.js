@@ -1,3 +1,6 @@
+import {
+  COVER_QUALITY_VERSION
+} from '../services/eventi/event-cover-quality.service.js';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { pool } from '../db/db.js';
@@ -31,13 +34,13 @@ router.get('/search', async (req, res) => {
   }
   const client = await pool.connect();
   try {
-    const { 
-      categoria, 
-      quando, 
-      nome, 
-      lat, 
-      lng, 
-      radius = 50 
+    const {
+      categoria,
+      quando,
+      nome,
+      lat,
+      lng,
+      radius = 50
     } = req.query;
 
     console.log("📥 [API /events/search] Parametri ricevuti:", {
@@ -66,13 +69,13 @@ router.get('/search', async (req, res) => {
 
       query = `
         SELECT * FROM (
-          SELECT 
-            id, titolo, categoria, descrizione, data_inizio, data_fine, 
+          SELECT
+            id, titolo, categoria, descrizione, data_inizio, data_fine,
             luogo_nome, indirizzo, citta, lat, lng, creato_da, created_at, immagine_url,
             (
               6371 * acos(
-                cos(radians($${latParamIdx})) * cos(radians(lat)) * 
-                cos(radians(lng) - radians($${lngParamIdx})) + 
+                cos(radians($${latParamIdx})) * cos(radians(lat)) *
+                cos(radians(lng) - radians($${lngParamIdx})) +
                 sin(radians($${latParamIdx})) * sin(radians(lat))
               )
             ) AS distanza_km
@@ -86,8 +89,8 @@ router.get('/search', async (req, res) => {
 
     } else {
       query = `
-        SELECT 
-          id, titolo, categoria, descrizione, data_inizio, data_fine, 
+        SELECT
+          id, titolo, categoria, descrizione, data_inizio, data_fine,
           luogo_nome, indirizzo, citta, lat, lng, creato_da, created_at, immagine_url,
           0 AS distanza_km
         FROM public.eventi
@@ -115,12 +118,140 @@ router.get('/search', async (req, res) => {
       } else if (quando === 'tomorrow') {
         query += ` AND data_inizio::date = CURRENT_DATE + INTERVAL '1 day'`;
       } else if (quando === 'weekend') {
-        query += ` AND data_inizio >= date_trunc('week', CURRENT_DATE) + INTERVAL '5 days' 
+        query += ` AND data_inizio >= date_trunc('week', CURRENT_DATE) + INTERVAL '5 days'
                    AND data_inizio < date_trunc('week', CURRENT_DATE) + INTERVAL '7 days' + INTERVAL '1 day'`;
       }
     }
 
-    query += ` ORDER BY data_inizio ASC, id ASC LIMIT $${paramIndex++} OFFSET $${paramIndex};`;
+
+const rankingEnabled =
+  process.env.EVENT_COVER_QUALITY_RANKING_ENABLED === 'true';
+
+const requestedOrder = req.query.ordine;
+
+if (rankingEnabled) {
+  const hasTextSearch =
+    typeof nome === 'string' && nome.trim() !== '';
+
+  const qualityWeight = hasTextSearch
+    ? 0.15
+    : requestedOrder === 'vicinanza' && hasGeo
+      ? 0.25
+      : requestedOrder === 'in_evidenza'
+        ? 0.50
+        : 0.40;
+
+  const versionIndex = paramIndex++;
+  queryParams.push(COVER_QUALITY_VERSION);
+
+  const weightIndex = paramIndex++;
+  queryParams.push(qualityWeight);
+
+  query = `
+    WITH filtered_events AS (
+      ${query}
+    ),
+    scored_events AS (
+      SELECT
+        e.*,
+
+        q.quality_score
+          AS cover_quality_score,
+
+        q.technical_score
+          AS cover_technical_score,
+
+        q.aesthetic_score
+          AS cover_aesthetic_score,
+
+        q.relevance_score
+          AS cover_relevance_score,
+
+        COALESCE(q.coverage, 0)
+          AS cover_quality_coverage,
+
+        COALESCE(q.quality_status, 'pending')
+          AS cover_quality_status,
+
+        CASE
+          WHEN q.quality_score IS NOT NULL
+            THEN q.quality_score
+
+          WHEN q.provisional_score IS NOT NULL
+            THEN 50 +
+              (q.provisional_score - 50) *
+              (q.coverage / 100.0)
+
+          ELSE 50
+        END AS effective_cover_score,
+
+        CASE
+          WHEN e.data_inizio <= NOW()
+            THEN 100
+
+          ELSE GREATEST(
+            0,
+            100 - (
+              EXTRACT(
+                EPOCH FROM (e.data_inizio - NOW())
+              ) / 86400.0
+            ) * 3
+          )
+        END AS temporal_score
+
+      FROM filtered_events e
+
+      LEFT JOIN public.event_cover_quality_results q
+        ON q.evento_id = e.id
+        AND q.immagine_url = e.immagine_url
+        AND q.quality_version = $${versionIndex}
+    )
+
+    SELECT *,
+      ROUND((
+        effective_cover_score * $${weightIndex}::numeric
+        +
+        temporal_score * (1 - $${weightIndex}::numeric)
+      )::numeric, 2) AS event_ranking_score
+
+    FROM scored_events
+  `;
+
+  if (requestedOrder === 'data') {
+    query += `
+      ORDER BY data_inizio ASC, id ASC
+    `;
+  } else if (requestedOrder === 'vicinanza' && hasGeo) {
+    query += `
+      ORDER BY distanza_km ASC,
+               event_ranking_score DESC,
+               id ASC
+    `;
+  } else if (requestedOrder === 'qualita') {
+    query += `
+      ORDER BY effective_cover_score DESC,
+               data_inizio ASC,
+               id ASC
+    `;
+  } else {
+    query += `
+      ORDER BY event_ranking_score DESC,
+               data_inizio ASC,
+               id ASC
+    `;
+  }
+
+} else {
+  query += `
+    ORDER BY data_inizio ASC, id ASC
+  `;
+}
+
+query += `
+  LIMIT $${paramIndex++}
+  OFFSET $${paramIndex};
+`;
+
     queryParams.push(limite + (paginata ? 1 : 0), offset);
 
     console.log("🛠️ [API /events/search] Query SQL generata:\n", query);
@@ -139,9 +270,9 @@ router.get('/search', async (req, res) => {
 
   } catch (err) {
     console.error('❌ [API /events/search] Errore critico:', err);
-    return res.status(500).json({ 
-      success: false, 
-      error: err.message 
+    return res.status(500).json({
+      success: false,
+      error: err.message
     });
   } finally {
     client.release();
@@ -154,7 +285,7 @@ router.get('/search', async (req, res) => {
 router.get('/miei', authMiddleware, async (req, res) => {
   const client = await pool.connect();
   try {
-    const userId = req.user?.id; 
+    const userId = req.user?.id;
     if (!userId) {
       return res.status(401).json({ success: false, error: "Utente non autenticato" });
     }
@@ -180,9 +311,9 @@ router.post('/', authMiddleware, async (req, res) => {
   const client = await pool.connect();
   try {
     const userId = req.user?.id;
-    const { 
-      titolo, categoria, descrizione, data_inizio, data_fine, 
-      luogo_nome, indirizzo, citta, lat, lng, immagine 
+    const {
+      titolo, categoria, descrizione, data_inizio, data_fine,
+      luogo_nome, indirizzo, citta, lat, lng, immagine
     } = req.body;
 
     if (!titolo || !categoria || !luogo_nome) {
@@ -200,9 +331,9 @@ router.post('/', authMiddleware, async (req, res) => {
 
     const query = `
       INSERT INTO public.eventi (
-        titolo, categoria, descrizione, data_inizio, data_fine, 
+        titolo, categoria, descrizione, data_inizio, data_fine,
         luogo_nome, indirizzo, citta, lat, lng, immagine_url, creato_da
-      ) 
+      )
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
       RETURNING *;
     `;
@@ -224,10 +355,10 @@ router.post('/', authMiddleware, async (req, res) => {
 
     const result = await client.query(query, values);
 
-    return res.status(201).json({ 
-      success: true, 
-      message: "Evento creato con successo", 
-      data: result.rows[0] 
+    return res.status(201).json({
+      success: true,
+      message: "Evento creato con successo",
+      data: result.rows[0]
     });
 
   } catch (err) {
@@ -245,9 +376,9 @@ router.put('/:id', authMiddleware, async (req, res) => {
   const client = await pool.connect();
   try {
     const { id } = req.params;
-    const { 
-      titolo, categoria, descrizione, data_inizio, data_fine, 
-      luogo_nome, indirizzo, citta, lat, lng, immagine 
+    const {
+      titolo, categoria, descrizione, data_inizio, data_fine,
+      luogo_nome, indirizzo, citta, lat, lng, immagine
     } = req.body;
 
     if (!titolo || !categoria || !luogo_nome) {
@@ -269,8 +400,8 @@ router.put('/:id', authMiddleware, async (req, res) => {
     }
 
     const query = `
-      UPDATE public.eventi 
-      SET titolo = $1, categoria = $2, descrizione = $3, data_inizio = $4, data_fine = $5, 
+      UPDATE public.eventi
+      SET titolo = $1, categoria = $2, descrizione = $3, data_inizio = $4, data_fine = $5,
           luogo_nome = $6, indirizzo = $7, citta = $8, lat = $9, lng = $10, immagine_url = $11
       WHERE id = $12
       RETURNING *;
@@ -293,10 +424,10 @@ router.put('/:id', authMiddleware, async (req, res) => {
 
     const result = await client.query(query, values);
 
-    return res.status(200).json({ 
-      success: true, 
-      message: "Evento aggiornato con successo", 
-      data: result.rows[0] 
+    return res.status(200).json({
+      success: true,
+      message: "Evento aggiornato con successo",
+      data: result.rows[0]
     });
 
   } catch (err) {

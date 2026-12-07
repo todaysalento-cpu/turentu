@@ -1,3 +1,7 @@
+import {
+  analyzeCoverQuality
+} from './event-cover-quality.service.js';
+
 import sharp from 'sharp';
 import { createHash } from 'node:crypto';
 import { cloudinary } from '../cloudinary.js';
@@ -21,18 +25,32 @@ export async function optimizeEventImage(input) {
   };
 
   let metadata;
+
   try {
     metadata = await sharp(input, options).metadata();
   } catch (error) {
-    if (/unsupported image format|corrupt header|premature end/i.test(error.message)) {
-      throw new Error('Formato immagine non riconosciuto nei dati scaricati', {cause:error});
+    if (
+      /unsupported image format|corrupt header|premature end/i.test(
+        error.message
+      )
+    ) {
+      throw new Error(
+        'Formato immagine non riconosciuto nei dati scaricati',
+        { cause: error }
+      );
     }
+
     throw error;
   }
 
-  const avif = metadata.format === 'heif' && metadata.compression === 'av1';
+  const avif =
+    metadata.format === 'heif' &&
+    metadata.compression === 'av1';
+
   if (!FORMATS.has(metadata.format) && !avif) {
-    throw new Error('Formato immagine non supportato: '+metadata.format);
+    throw new Error(
+      'Formato immagine non supportato: ' + metadata.format
+    );
   }
 
   if ((metadata.pages || 1) > 1) {
@@ -46,7 +64,10 @@ export async function optimizeEventImage(input) {
         fit: 'contain',
         background: '#ffffff'
       })
-      .webp({ quality, effort: 4 })
+      .webp({
+        quality,
+        effort: 4
+      })
       .toBuffer();
 
     if (buffer.length <= MAX_OUTPUT) {
@@ -66,8 +87,39 @@ export async function optimizeEventImage(input) {
   throw new Error('Impossibile ottimizzare la copertina');
 }
 
-export async function uploadEventImage(input) {
+export async function uploadEventImage(
+  input,
+  { beforeUpload = null } = {}
+) {
   const image = await optimizeEventImage(input);
+
+  if (typeof beforeUpload === 'function') {
+    await beforeUpload(image);
+  }
+
+  // Analisi qualitativa dell'immagine originale.
+  // Non deve impedire la pubblicazione della copertina.
+
+  let quality = null;
+
+  if (process.env.EVENT_COVER_QUALITY_ENABLED === 'true') {
+    try {
+      quality = await analyzeCoverQuality(input);
+
+      console.log(
+        '[COVER QUALITY] Analisi tecnica completata:',
+        quality.technicalScore
+      );
+
+    } catch (error) {
+      console.warn(
+        '[COVER QUALITY] Analisi non riuscita:',
+        error.message
+      );
+    }
+  }
+
+  // Caricamento della copertina ottimizzata su Cloudinary.
 
   const result = await new Promise((resolve, reject) => {
     const stream = cloudinary.uploader.upload_stream(
@@ -81,6 +133,7 @@ export async function uploadEventImage(input) {
       },
       (error, result) => {
         if (error) return reject(error);
+
         resolve(result);
       }
     );
@@ -96,11 +149,15 @@ export async function uploadEventImage(input) {
     bytes: image.bytes,
     width: image.width,
     height: image.height,
-    format: image.format
+    format: image.format,
+    quality
   };
 }
 
-export async function uploadEventImageBase64(value) {
+export async function uploadEventImageBase64(
+  value,
+  options = {}
+) {
   if (typeof value !== 'string') {
     throw new Error('Immagine Base64 non valida');
   }
@@ -117,7 +174,8 @@ export async function uploadEventImageBase64(value) {
     throw new Error('Formato Base64 non supportato');
   }
 
-  return uploadEventImage(
-    Buffer.from(match[2], 'base64')
-  );
+return uploadEventImage(
+  Buffer.from(match[2], 'base64'),
+  options
+);
 }

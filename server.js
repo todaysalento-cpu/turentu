@@ -282,3 +282,8 @@ export { io, server };
 
 import { startEventImagePublicationWorker } from "./workers/event-image-publication.worker.js";
 startEventImagePublicationWorker();
+import {
+    startEventCoverQualityWorker
+} from "./workers/event-cover-quality.worker.js";
+
+startEventCoverQualityWorker();

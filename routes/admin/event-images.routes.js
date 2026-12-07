@@ -502,5 +502,90 @@ router.post('/manual', async (req, res) => {
     res.status(status).json({ success: false, error: status === 500 ? 'Caricamento immagine non riuscito' : error.message });
   }
 });
+router.patch('/sources/:id/quality', handle(async (req,res) => {
 
+    if (
+        process.env.EVENT_COVER_QUALITY_ENABLED
+            !== 'true'
+    ) {
+        return res.status(403).json({
+            success:false,
+            error:'Cover Quality Engine disabilitato'
+        });
+    }
+
+    const id = validId(req.params.id);
+
+    const {
+        analisi_qualita_abilitata,
+        analisi_ai_abilitata,
+        autorizzazione_verificata
+    } = req.body ?? {};
+
+    if (
+        !id ||
+        typeof analisi_qualita_abilitata !== 'boolean' ||
+        typeof analisi_ai_abilitata !== 'boolean'
+    ) {
+        return res.status(400).json({
+            success:false,
+            error:'Configurazione non valida'
+        });
+    }
+
+    if (
+        analisi_ai_abilitata &&
+        !analisi_qualita_abilitata
+    ) {
+        return res.status(400).json({
+            success:false,
+            error:'Abilitare prima l analisi tecnica'
+        });
+    }
+
+    if (
+        analisi_qualita_abilitata &&
+        autorizzazione_verificata !== true
+    ) {
+        return res.status(400).json({
+            success:false,
+            error:'Confermare le autorizzazioni della fonte'
+        });
+    }
+
+    const { rows } = await pool.query(`
+        UPDATE public.event_image_sources
+        SET
+            analisi_qualita_abilitata = $2,
+            analisi_ai_abilitata = $3
+        WHERE id = $1
+          AND (
+              $2 = FALSE
+              OR (
+                  download_abilitato = TRUE
+                  AND verificato_il IS NOT NULL
+                  AND NULLIF(TRIM(licenza),'') IS NOT NULL
+                  AND NULLIF(TRIM(condizioni_utilizzo),'')
+                      IS NOT NULL
+              )
+          )
+        RETURNING *
+    `,[
+        id,
+        analisi_qualita_abilitata,
+        analisi_ai_abilitata
+    ]);
+
+    if (!rows.length) {
+        return res.status(409).json({
+            success:false,
+            error:'Fonte inesistente o autorizzazioni mancanti'
+        });
+    }
+
+    return res.json({
+        success:true,
+        fonte:rows[0]
+    });
+}));
 export default router;

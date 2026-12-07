@@ -1,4 +1,4 @@
-
+import { inspectCoverReuse } from './event-cover-duplicate.service.js';
 import { pool } from '../../db/db.js';
 
 function failure(message, status = 400) {
@@ -49,8 +49,9 @@ export async function createPublicationJob({
     const { rows } = await client.query(`
       SELECT
         c.id,
-        c.evento_id,
-        c.stato,
+    c.evento_id,
+c.immagine_originale_url,
+c.stato,
         s.download_abilitato,
         s.licenza AS licenza_fonte,
         s.verificato_il,
@@ -91,7 +92,22 @@ export async function createPublicationJob({
       } else if (eventIds.has(String(row.evento_id))) {
         motivo = 'Altra candidata selezionata per lo stesso evento';
       }
+if (
+    !motivo &&
+    process.env.EVENT_COVER_DUPLICATE_GUARD_ENABLED === 'true'
+) {
+    const reuse = await inspectCoverReuse(client, {
+        eventoId: row.evento_id,
+        originalUrl: row.immagine_originale_url
+    });
 
+    if (reuse.blocked || reuse.status === 'review_required') {
+        motivo =
+            'Copertina sospetta: associata a ' +
+            reuse.differentTitles +
+            ' altri titoli differenti';
+    }
+}
       if (!motivo) {
         const active = await client.query(`
           SELECT id

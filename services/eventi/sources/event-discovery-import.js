@@ -36,6 +36,6 @@ export function preparaEventoDiscovery(evento, now=Date.now()) {
         new URL(evento.url).hostname, normalizza(evento.titolo), normalizza(evento.comune), inizio
     ])).digest('hex');
     return {mancanti,candidato:{
-        ref,titolo:evento.titolo,comune:evento.comune,sede:evento.sede,url:evento.url,giorno,ora,inizio
+        ref,titolo:evento.titolo,comune:evento.comune,sede:evento.sede,url:evento.url,giorno,ora,inizio,categoria:typeof evento.categoria===String.fromCharCode(115,116,114,105,110,103)?evento.categoria.trim():null
     }};
 }

@@ -64,7 +64,7 @@ async function importaCandidato(db, candidato, sorgente) {
         if (categoria!=='altro') {
             const {rowCount} = await db.query(`
                 UPDATE public.eventi SET categoria=$2
-                WHERE id=$1 AND stato='in_attesa' AND COALESCE(NULLIF(TRIM(categoria),''),'altro')='altro'
+                WHERE id=$1 AND stato='in_attesa' AND categoria_bloccata = FALSE AND COALESCE(NULLIF(TRIM(categoria),''),'altro')='altro'
             `,[giaImportato.evento_id,categoria]);
             if (rowCount) return 'categorie_aggiornate';
         }

@@ -70,7 +70,7 @@ router.get('/search', async (req, res) => {
       query = `
         SELECT * FROM (
           SELECT
-            id, titolo, categoria, descrizione, data_inizio, data_fine,
+            id, titolo, categoria, categoria_originale, categoria_normalizzata, sottocategoria_normalizzata, descrizione, data_inizio, data_fine,
             luogo_nome, indirizzo, citta, lat, lng, creato_da, created_at, immagine_url,
             (
               6371 * acos(
@@ -90,7 +90,7 @@ router.get('/search', async (req, res) => {
     } else {
       query = `
         SELECT
-          id, titolo, categoria, descrizione, data_inizio, data_fine,
+          id, titolo, categoria, categoria_originale, categoria_normalizzata, sottocategoria_normalizzata, descrizione, data_inizio, data_fine,
           luogo_nome, indirizzo, citta, lat, lng, creato_da, created_at, immagine_url,
           0 AS distanza_km
         FROM public.eventi
@@ -101,8 +101,8 @@ router.get('/search', async (req, res) => {
     query += ` AND COALESCE(data_fine, data_inizio) > NOW()`;
 
     if (categoria && categoria !== 'all' && categoria !== 'Tutti') {
-      query += ` AND LOWER(TRIM(categoria)) = LOWER(TRIM($${paramIndex}))`;
-      queryParams.push(categoria);
+      query += ` AND (LOWER(TRIM(categoria_normalizzata)) = LOWER(TRIM($${paramIndex})) OR LOWER(TRIM(sottocategoria_normalizzata)) = LOWER(TRIM($${paramIndex})) OR (categoria_normalizzata IS NULL AND LOWER(TRIM(categoria)) = LOWER(TRIM($${paramIndex}))))`;
+      queryParams.push(typeof categoria === 'string' && categoria.trim().toLowerCase() === 'la scena dei ragazzi' ? 'Teatro ragazzi' : categoria);
       paramIndex++;
     }
 
@@ -128,6 +128,9 @@ const rankingEnabled =
   process.env.EVENT_COVER_QUALITY_RANKING_ENABLED === 'true';
 
 const requestedOrder = req.query.ordine;
+const diverseHome = requestedOrder === "home" || requestedOrder === "in_evidenza";
+
+if (diverseHome) query += " AND NULLIF(TRIM(immagine_url), '') IS NOT NULL AND POSITION('images.unsplash.com/photo-1492684223066-81342ee5ff30' IN immagine_url)=0";
 
 if (rankingEnabled) {
   const hasTextSearch =
@@ -366,7 +369,22 @@ if (rankingEnabled) {
     FROM scored_events
   `;
 
-  if (requestedOrder === 'data') {
+  if (diverseHome) {
+    query = `
+      SELECT ranked.*,
+        ROW_NUMBER() OVER (
+          PARTITION BY COALESCE(NULLIF(TRIM(categoria_normalizzata), ''), 'Altro')
+          ORDER BY event_ranking_score DESC, data_inizio ASC, id ASC
+        ) AS category_position
+      FROM (${query}) ranked
+      ORDER BY
+        CASE WHEN COALESCE(NULLIF(TRIM(categoria_normalizzata), ''), 'Altro') = 'Altro' THEN 1 ELSE 0 END,
+        category_position ASC,
+        event_ranking_score DESC,
+        data_inizio ASC,
+        id ASC
+    `;
+  } else if (requestedOrder === 'data') {
     query += `
       ORDER BY data_inizio ASC, id ASC
     `;
@@ -384,7 +402,8 @@ if (rankingEnabled) {
     `;
   } else {
     query += `
-      ORDER BY event_ranking_score DESC,
+      ORDER BY ${hasTextSearch ? '' : "CASE WHEN NULLIF(TRIM(immagine_url), '') IS NULL OR POSITION('images.unsplash.com/photo-1492684223066-81342ee5ff30' IN immagine_url)>0 THEN 1 ELSE 0 END,"}
+               event_ranking_score DESC,
                data_inizio ASC,
                id ASC
     `;
@@ -739,7 +758,7 @@ router.get('/:id', async (req, res) => {
 
   try {
     const { rows: [evento] } = await pool.query(
-      `SELECT id, titolo, categoria, descrizione, data_inizio, data_fine,
+      `SELECT id, titolo, categoria, categoria_originale, categoria_normalizzata, sottocategoria_normalizzata, descrizione, data_inizio, data_fine,
               luogo_nome, indirizzo, citta, lat, lng, immagine_url
        FROM public.eventi WHERE id = $1::bigint AND stato='approvato'`,
       [id],

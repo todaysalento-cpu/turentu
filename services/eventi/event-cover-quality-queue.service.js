@@ -193,7 +193,7 @@ export async function requeuePartialCoverQualityJobs(
           AND j.quality_version = r.quality_version
           AND j.quality_version = $1
           AND j.stato = 'completed'
-          AND r.coverage = 40
+          AND r.coverage = 20
           AND r.aesthetic_score IS NULL
           AND e.id = j.evento_id
           AND e.immagine_url = j.immagine_url

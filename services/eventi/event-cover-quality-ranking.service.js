@@ -1,46 +1,141 @@
+import {
+    COVER_QUALITY_VERSION
+} from './event-cover-quality.service.js';
+
 function validScore(value) {
-    return typeof value === 'number'
-        && Number.isFinite(value)
-        && value >= 0
-        && value <= 100;
+    return (
+        typeof value === 'number' &&
+        Number.isFinite(value) &&
+        value >= 0 &&
+        value <= 100
+    );
+}
+
+export function getCandidateQuality(candidate) {
+
+    const metrics =
+        candidate.quality_metrics ?? {};
+
+    const currentVersion =
+        candidate.quality_version ===
+            COVER_QUALITY_VERSION &&
+        metrics.scoringVersion ===
+            COVER_QUALITY_VERSION;
+
+    if (!currentVersion) {
+        return {
+            visualScore: null,
+            relevanceScore: null,
+            evaluated: false
+        };
+    }
+
+    const visualScore =
+        metrics.visualCoverage === 100 &&
+        validScore(metrics.visualScore)
+            ? metrics.visualScore
+            : null;
+
+    const relevanceScore =
+        validScore(candidate.relevance_score)
+            ? candidate.relevance_score
+            : null;
+
+    return {
+        visualScore,
+        relevanceScore,
+
+        evaluated:
+            visualScore !== null &&
+            relevanceScore !== null
+    };
 }
 
 export function effectiveCandidateScore(candidate) {
-    if (
-        candidate.quality_status === 'complete' &&
-        validScore(candidate.quality_score)
-    ) {
-        return candidate.quality_score;
+
+    const quality =
+        getCandidateQuality(candidate);
+
+    if (!quality.evaluated) {
+        return null;
     }
 
-    if (
-        candidate.quality_status === 'partial' &&
-        validScore(candidate.provisional_score) &&
-        validScore(candidate.quality_coverage) &&
-        candidate.quality_coverage > 0
-    ) {
-        return Math.round(
-            50 +
-            (candidate.provisional_score - 50) *
-            (candidate.quality_coverage / 100)
+    const {
+        visualScore,
+        relevanceScore
+    } = quality;
+
+    // Immagine estranea o contraddittoria.
+
+    if (relevanceScore < 40) {
+        return 0;
+    }
+
+    // Immagine genericamente pertinente.
+
+    if (relevanceScore < 70) {
+        return Math.min(
+            49,
+            visualScore
         );
     }
 
-    return null;
+    // Immagine pertinente con penalizzazione.
+
+    if (relevanceScore < 85) {
+        return Math.round(
+            visualScore * 0.85
+        );
+    }
+
+    // Immagine pienamente pertinente.
+
+    return visualScore;
 }
 
 export function rankCoverCandidates(candidates) {
-    return [...candidates].sort((a, b) => {
-const blocked =
-    Number(Boolean(a.duplicate_blocked)) -
-    Number(Boolean(b.duplicate_blocked));
 
-if (blocked) return blocked;
+    return [...candidates].sort((a, b) => {
+
+        // Esclusione prioritaria duplicati.
+
+        const blocked =
+            Number(Boolean(a.duplicate_blocked)) -
+            Number(Boolean(b.duplicate_blocked));
+
+        if (blocked) return blocked;
+
+        // Priorita fonti autorizzate.
+
         const authorized =
             Number(Boolean(b.fonte_autorizzata)) -
             Number(Boolean(a.fonte_autorizzata));
 
         if (authorized) return authorized;
+
+        const qualityA =
+            getCandidateQuality(a);
+
+        const qualityB =
+            getCandidateQuality(b);
+
+        // Penalizza immagini con pertinenza
+        // insufficiente verificata dall'AI.
+
+        const irrelevant =
+            Number(
+                qualityA.relevanceScore !== null &&
+                qualityA.relevanceScore < 70
+            ) -
+            Number(
+                qualityB.relevanceScore !== null &&
+                qualityB.relevanceScore < 70
+            );
+
+        if (irrelevant) return irrelevant;
+
+        // Mantiene la preferenza per locandine
+        // rispetto alle fotografie generiche.
 
         const artist =
             Number(Boolean(a.foto_artista)) -
@@ -48,27 +143,67 @@ if (blocked) return blocked;
 
         if (artist) return artist;
 
-        const scoreA = effectiveCandidateScore(a);
-        const scoreB = effectiveCandidateScore(b);
+        // Qualita visiva con trattamento
+        // neutrale delle immagini non valutate.
 
-        if (scoreA !== null && scoreB !== null) {
-            if (scoreA !== scoreB) {
-                return scoreB - scoreA;
-            }
+        const scoreA =
+            effectiveCandidateScore(a) ?? 50;
+
+        const scoreB =
+            effectiveCandidateScore(b) ?? 50;
+
+        if (scoreA !== scoreB) {
+            return scoreB - scoreA;
         }
 
-        if (scoreA !== null && scoreB === null) return -1;
-        if (scoreA === null && scoreB !== null) return 1;
+        // Pertinenza come criterio secondario.
 
-        return 0;
+        const relevanceA =
+            qualityA.relevanceScore ?? 70;
+
+        const relevanceB =
+            qualityB.relevanceScore ?? 70;
+
+        if (relevanceA !== relevanceB) {
+            return relevanceB - relevanceA;
+        }
+
+        // Confidenza estrattore come fallback.
+
+        return (
+            Number(b.confidenza ?? 0) -
+            Number(a.confidenza ?? 0)
+        );
     });
 }
 
 export function recommendCoverCandidate(candidates) {
+
     return rankCoverCandidates(candidates).find(
-        candidate =>
-            candidate.fonte_autorizzata &&
-            !candidate.foto_artista &&
-            !candidate.duplicate_blocked
+        candidate => {
+
+            if (
+                !candidate.fonte_autorizzata ||
+                candidate.foto_artista ||
+                candidate.duplicate_blocked
+            ) {
+                return false;
+            }
+
+            const quality =
+                getCandidateQuality(candidate);
+
+            // Non raccomandare immagini
+            // con pertinenza insufficiente.
+
+            if (
+                quality.relevanceScore !== null &&
+                quality.relevanceScore < 70
+            ) {
+                return false;
+            }
+
+            return true;
+        }
     ) ?? null;
 }

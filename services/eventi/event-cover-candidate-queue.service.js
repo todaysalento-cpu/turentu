@@ -181,7 +181,8 @@ export async function requeuePartialCandidateQualityJobs(
         WHERE j.candidate_id = c.id
           AND j.quality_version = $1
           AND j.stato = 'completed'
-          AND c.quality_coverage = 40
+          AND c.quality_version = j.quality_version
+          AND c.quality_coverage = 20
           AND c.aesthetic_score IS NULL
           AND c.stato IN ('pending','approved')
           AND s.analisi_qualita_abilitata = TRUE

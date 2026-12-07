@@ -1,5 +1,6 @@
 import {
-    analyzeCoverQuality
+    analyzeCoverQuality,
+    COVER_QUALITY_VERSION
 } from './event-cover-quality.service.js';
 
 import {
@@ -18,19 +19,21 @@ export async function analyzeEventCover(
     db,
     buffer,
     event,
-    cachedTechnical = null
+    cachedTechnical = null,
+    { allowAI = false } = {}
 ) {
     const technical =
-        cachedTechnical ?? await analyzeCoverQuality(buffer);
+        cachedTechnical ??
+        await analyzeCoverQuality(buffer);
 
     let ai = null;
     let aiDeferred = false;
 
-   if (
-    allowAI &&
-    process.env.EVENT_COVER_QUALITY_AI_ENABLED
-        === 'true'
-) {
+    if (
+        allowAI === true &&
+        process.env.EVENT_COVER_QUALITY_AI_ENABLED
+            === 'true'
+    ) {
         const reserved =
             await reserveCoverQualityAIRequest(db);
 
@@ -56,11 +59,20 @@ export async function analyzeEventCover(
         graphicBalanceScore:
             ai?.graphicBalanceScore ?? null,
 
+        thumbnailReadabilityScore:
+            ai?.thumbnailReadabilityScore ?? null,
+
         relevanceScore:
             ai?.relevanceScore ?? null,
 
         aestheticReason:
             ai?.reason ?? null,
+
+        graphicBalanceReason:
+            ai?.graphicBalanceReason ?? null,
+
+        thumbnailReason:
+            ai?.thumbnailReason ?? null,
 
         relevanceReason:
             ai?.relevanceReason ?? null,
@@ -69,27 +81,90 @@ export async function analyzeEventCover(
             ai?.model ?? null,
 
         aiUsage:
-            ai?.usage ?? null
+            ai?.usage ?? null,
+
+        aiAnalyzedAt:
+            ai?.analyzedAt ?? null
     };
 
     const score =
         calculateCoverQualityScore(metrics);
 
-    return {
-        technicalScore: technical.technicalScore,
-        originalSha256: technical.originalSha256,
+    Object.assign(metrics, {
+        scoringVersion: COVER_QUALITY_VERSION,
 
-        aestheticScore: ai?.aestheticScore ?? null,
-        relevanceScore: ai?.relevanceScore ?? null,
+        technicalScore:
+            score.technicalScore,
 
-        qualityScore: score.qualityScore,
-        provisionalScore: score.provisionalScore,
-        coverage: score.coverage,
-        status: score.status,
+        visualScore:
+            score.visualScore,
 
-        metrics,
+        visualProvisionalScore:
+            score.visualProvisionalScore,
+
+        visualCoverage:
+            score.visualCoverage,
+
+        qualityScore:
+            score.qualityScore,
+
+        provisionalScore:
+            score.provisionalScore,
+
+        coverage:
+            score.coverage,
+
+        qualityStatus:
+            score.status,
+
         aiDeferred,
 
-        analyzedAt: new Date().toISOString()
+        aiAuthorized:
+            allowAI === true,
+
+        aiCompleted:
+            ai !== null
+    });
+
+    return {
+        technicalScore:
+            score.technicalScore,
+
+        originalSha256:
+            technical.originalSha256 ?? null,
+
+        aestheticScore:
+            ai?.aestheticScore ?? null,
+
+        relevanceScore:
+            score.relevanceScore,
+
+        visualScore:
+            score.visualScore,
+
+        visualProvisionalScore:
+            score.visualProvisionalScore,
+
+        visualCoverage:
+            score.visualCoverage,
+
+        qualityScore:
+            score.qualityScore,
+
+        provisionalScore:
+            score.provisionalScore,
+
+        coverage:
+            score.coverage,
+
+        status:
+            score.status,
+
+        metrics,
+
+        aiDeferred,
+
+        analyzedAt:
+            new Date().toISOString()
     };
 }

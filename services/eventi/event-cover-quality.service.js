@@ -5,7 +5,7 @@ import {
 import sharp from 'sharp';
 import { createHash } from 'node:crypto';
 
-export const COVER_QUALITY_VERSION = '1.0.0';
+export const COVER_QUALITY_VERSION = '2.0.0';
 
 const clamp = (value) =>
     Math.max(0, Math.min(100, Math.round(value)));
@@ -84,15 +84,15 @@ export async function analyzeCoverQuality(buffer) {
         : 0;
 
     const sharpnessScore = clamp(
-        100 * (1 - Math.exp(-variance / 500))
+        100 * (1 - Math.exp(-variance / 1500))
     );
 
     const technicalScore = clamp(
         (
-            resolutionScore * 15 +
-            cropScore * 15 +
-            sharpnessScore * 10
-        ) / 40
+            resolutionScore * 10 +
+            cropScore * 5 +
+            sharpnessScore * 5
+        ) / 20
     );
 const perceptualHash =
     await calculatePerceptualHash(buffer);
@@ -108,7 +108,7 @@ const perceptualHash =
         aestheticScore: null,
         relevanceScore: null,
 
-        coverage: 40,
+        coverage: 20,
 
         metrics: {
 perceptualHash,

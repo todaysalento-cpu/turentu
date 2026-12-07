@@ -1,7 +1,8 @@
 import { inspectCoverReuse } from '../../services/eventi/event-cover-duplicate.service.js';
 import {
     rankCoverCandidates,
-    recommendCoverCandidate
+    recommendCoverCandidate,
+    getCandidateQuality
 } from '../../services/eventi/event-cover-quality-ranking.service.js';
 import { COVER_QUALITY_VERSION } from '../../services/eventi/event-cover-quality.service.js';
 import { cercaCopertineEsterne, copertinaSpecificaAndiamo } from '../../services/eventi/event-image-web.service.js';
@@ -28,6 +29,37 @@ router.get('/catalogo', async (_req,res,next)=>{
             ,COALESCE(q.coverage,0) AS cover_quality_coverage
             ,COALESCE(q.quality_status,'pending') AS cover_quality_status
             ,q.quality_metrics AS cover_quality_metrics
+            ,q.quality_version AS cover_quality_version
+
+            ,CASE
+                WHEN jsonb_typeof(
+                    q.quality_metrics->'visualScore'
+                ) = 'number'
+                THEN (
+                    q.quality_metrics->>'visualScore'
+                )::numeric
+                ELSE NULL
+             END AS cover_visual_score
+
+            ,CASE
+                WHEN jsonb_typeof(
+                    q.quality_metrics->'visualCoverage'
+                ) = 'number'
+                THEN (
+                    q.quality_metrics->>'visualCoverage'
+                )::numeric
+                ELSE 0
+             END AS cover_visual_coverage
+
+            ,CASE
+                WHEN jsonb_typeof(
+                    q.quality_metrics->'thumbnailReadabilityScore'
+                ) = 'number'
+                THEN (
+                    q.quality_metrics->>'thumbnailReadabilityScore'
+                )::numeric
+                ELSE NULL
+             END AS cover_thumbnail_score
             ,q.analyzed_at AS cover_quality_analyzed_at
         ` : '';
 
@@ -198,9 +230,31 @@ return Promise.all(
 };
             let candidate=await leggiCandidate();
             const pubblicazioneAbilitata=process.env.EVENT_IMAGE_REMOTE_PUBLISH_ENABLED==='true';
-const candidataIdonea = copertina =>
-    copertina.fonte_autorizzata &&
-    !copertina.duplicate_blocked;
+const candidataIdonea = copertina => {
+
+    if (
+        !copertina.fonte_autorizzata ||
+        copertina.duplicate_blocked
+    ) {
+        return false;
+    }
+
+    if (
+        process.env.EVENT_COVER_QUALITY_ENABLED
+            !== 'true'
+    ) {
+        return true;
+    }
+
+    const quality = getCandidateQuality(
+        copertina
+    );
+
+    return (
+        quality.relevanceScore === null ||
+        quality.relevanceScore >= 70
+    );
+};
 const haImportabili=()=>candidate.some(candidataIdonea);
             let avviso=null;
             const pagine=new Map();
@@ -238,7 +292,7 @@ const haImportabili=()=>candidate.some(candidataIdonea);
             const haLocandina=()=>candidate.some(copertina=>candidataIdonea(copertina)&&!copertina.manifesto_rassegna&&!copertina.foto_produzione&&!copertina.copertina_tour&&!copertina.foto_artista);
             if(!haLocandina()&&fontiUfficiali.length) await cercaPagine(false,false,true);
             if(!haLocandina()&&(!braveImagesV2||!fontiUfficiali.length)) await cercaPagine(false);
-            if(!haLocandina()&&!candidate.some(copertina=>copertina.fonte_autorizzata&&copertina.foto_produzione)&&crediti.length>=2) await cercaPagine(false,true);
+            if(!haLocandina()&&!candidate.some(copertina=>candidataIdonea(copertina)&&copertina.foto_produzione)&&crediti.length>=2) await cercaPagine(false,true);
 const qualityEnabled =
     process.env.EVENT_COVER_QUALITY_ENABLED === 'true';
 

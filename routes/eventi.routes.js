@@ -138,7 +138,7 @@ if (rankingEnabled) {
     : requestedOrder === 'vicinanza' && hasGeo
       ? 0.25
       : requestedOrder === 'in_evidenza'
-        ? 0.50
+        ? 0.60
         : 0.40;
 
   const versionIndex = paramIndex++;
@@ -151,7 +151,7 @@ if (rankingEnabled) {
     WITH filtered_events AS (
       ${query}
     ),
-    scored_events AS (
+    visual_events AS (
       SELECT
         e.*,
 
@@ -174,16 +174,61 @@ if (rankingEnabled) {
           AS cover_quality_status,
 
         CASE
-          WHEN q.quality_score IS NOT NULL
-            THEN q.quality_score
+          WHEN q.quality_metrics->>'scoringVersion'
+                 = q.quality_version
+           AND q.quality_metrics->>'visualCoverage'
+                 = '100'
+           AND jsonb_typeof(
+                 q.quality_metrics->'visualScore'
+               ) = 'number'
+          THEN
+            CASE
+              WHEN (
+                q.quality_metrics->>'visualScore'
+              )::numeric BETWEEN 0 AND 100
+              THEN (
+                q.quality_metrics->>'visualScore'
+              )::numeric
+              ELSE NULL
+            END
+          ELSE NULL
+        END AS cover_visual_score,
 
-          WHEN q.provisional_score IS NOT NULL
-            THEN 50 +
-              (q.provisional_score - 50) *
-              (q.coverage / 100.0)
+        CASE
+          WHEN jsonb_typeof(
+            q.quality_metrics->'visualCoverage'
+          ) = 'number'
+          THEN
+            CASE
+              WHEN (
+                q.quality_metrics->>'visualCoverage'
+              )::numeric BETWEEN 0 AND 100
+              THEN (
+                q.quality_metrics->>'visualCoverage'
+              )::numeric
+              ELSE 0
+            END
+          ELSE 0
+        END AS cover_visual_coverage,
 
-          ELSE 50
-        END AS effective_cover_score,
+        CASE
+          WHEN jsonb_typeof(
+            q.quality_metrics->'thumbnailReadabilityScore'
+          ) = 'number'
+          THEN
+            CASE
+              WHEN (
+                q.quality_metrics->>'thumbnailReadabilityScore'
+              )::numeric BETWEEN 0 AND 100
+              THEN (
+                q.quality_metrics->>'thumbnailReadabilityScore'
+              )::numeric
+              ELSE NULL
+            END
+          ELSE NULL
+        END AS cover_thumbnail_score,
+
+        q.quality_version AS cover_quality_version,
 
         CASE
           WHEN e.data_inizio <= NOW()
@@ -204,7 +249,43 @@ if (rankingEnabled) {
       LEFT JOIN public.event_cover_quality_results q
         ON q.evento_id = e.id
         AND q.immagine_url = e.immagine_url
-        AND q.quality_version = $${versionIndex}
+        AND q.quality_version = ${versionIndex}
+    ),
+
+    scored_events AS (
+      SELECT
+        v.*,
+
+        CASE
+
+          WHEN NULLIF(TRIM(v.immagine_url), '') IS NULL
+            THEN 50
+
+          WHEN v.cover_relevance_score < 40
+            THEN 0
+
+          WHEN v.cover_relevance_score < 70
+            THEN LEAST(
+              49,
+              COALESCE(v.cover_visual_score, 50)
+            )
+
+          WHEN v.cover_visual_score IS NULL
+            THEN 50
+
+          WHEN v.cover_relevance_score IS NULL
+            THEN 50
+
+          WHEN v.cover_relevance_score < 85
+            THEN ROUND(
+              v.cover_visual_score * 0.85
+            )
+
+          ELSE v.cover_visual_score
+
+        END AS effective_cover_score
+
+      FROM visual_events v
     )
 
     SELECT *,

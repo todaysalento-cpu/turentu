@@ -31,6 +31,32 @@ router.get('/catalogo', async (_req,res,next)=>{
             ,q.quality_metrics AS cover_quality_metrics
             ,q.quality_version AS cover_quality_version
 
+            ,q.quality_metrics->>'visualSource'
+                AS cover_visual_source
+
+            ,q.quality_metrics->>'visualClassification'
+                AS cover_visual_classification
+
+            ,CASE
+                WHEN jsonb_typeof(
+                    q.quality_metrics->'localVisualScore'
+                ) = 'number'
+                THEN (
+                    q.quality_metrics->>'localVisualScore'
+                )::numeric
+                ELSE NULL
+             END AS cover_local_visual_score
+
+            ,CASE
+                WHEN jsonb_typeof(
+                    q.quality_metrics->'localVisualCoverage'
+                ) = 'number'
+                THEN (
+                    q.quality_metrics->>'localVisualCoverage'
+                )::numeric
+                ELSE 0
+             END AS cover_local_visual_coverage
+
             ,CASE
                 WHEN jsonb_typeof(
                     q.quality_metrics->'visualScore'
@@ -53,10 +79,34 @@ router.get('/catalogo', async (_req,res,next)=>{
 
             ,CASE
                 WHEN jsonb_typeof(
-                    q.quality_metrics->'thumbnailReadabilityScore'
+                    (
+    CASE
+        WHEN jsonb_typeof(
+            q.quality_metrics->'thumbnailClarityScore'
+        ) = 'number'
+        THEN q.quality_metrics->'thumbnailClarityScore'
+        WHEN jsonb_typeof(
+            q.quality_metrics->'thumbnailReadabilityScore'
+        ) = 'number'
+        THEN q.quality_metrics->'thumbnailReadabilityScore'
+        ELSE NULL
+    END
+)
                 ) = 'number'
                 THEN (
-                    q.quality_metrics->>'thumbnailReadabilityScore'
+                    ((
+    CASE
+        WHEN jsonb_typeof(
+            q.quality_metrics->'thumbnailClarityScore'
+        ) = 'number'
+        THEN q.quality_metrics->'thumbnailClarityScore'
+        WHEN jsonb_typeof(
+            q.quality_metrics->'thumbnailReadabilityScore'
+        ) = 'number'
+        THEN q.quality_metrics->'thumbnailReadabilityScore'
+        ELSE NULL
+    END
+) #>> '{}')
                 )::numeric
                 ELSE NULL
              END AS cover_thumbnail_score

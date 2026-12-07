@@ -210,7 +210,7 @@ async function processJob(db, job) {
 
 
     // Riutilizzo esclusivamente delle metriche
-    // tecniche compatibili con la versione V2.
+    // tecniche compatibili con la versione V3.
 
     let technical;
 
@@ -296,7 +296,7 @@ async function processJob(db, job) {
     }
 
 
-    // Motore centralizzato Cover Quality V2.
+    // Motore centralizzato Cover Quality V3.
 
     const result = await analyzeEventCover(
         db,
@@ -323,7 +323,7 @@ async function processJob(db, job) {
             await deferJob(db, job.id);
 
             console.warn(
-                '[COVER QUALITY V2]',
+                '[COVER QUALITY V3]',
                 'Autorizzazione modificata:',
                 event.id
             );
@@ -333,7 +333,7 @@ async function processJob(db, job) {
     }
 
 
-    // Salvataggio delle metriche V2.
+    // Salvataggio delle metriche V3.
     // Le nuove informazioni sono nel JSONB.
 
     const saved = await db.query(`
@@ -441,7 +441,7 @@ async function processJob(db, job) {
         await deferJob(db, job.id);
 
         console.log(
-            '[COVER QUALITY V2]',
+            '[COVER QUALITY V3]',
             'Evento:', event.id,
             'Analisi tecnica salvata.',
             'AI rinviata per budget.'
@@ -458,7 +458,7 @@ async function processJob(db, job) {
     );
 
     console.log(
-        '[COVER QUALITY V2]',
+        '[COVER QUALITY V3]',
 
         'Evento:',
         event.id,
@@ -476,7 +476,14 @@ async function processJob(db, job) {
         result.relevanceScore,
 
         'Miniatura:',
-        result.metrics.thumbnailReadabilityScore,
+        result.metrics.thumbnailClarityScore ??
+            result.metrics.thumbnailReadabilityScore,
+
+        'Classificazione:',
+        result.metrics.visualClassification,
+
+        'Origine punteggio:',
+        result.metrics.visualSource,
 
         'Complessivo:',
         result.qualityScore,
@@ -546,7 +553,7 @@ async function runWorker() {
 
             } catch (error) {
                 console.error(
-                    '[COVER QUALITY V2]',
+                    '[COVER QUALITY V3]',
                     'Job:',
                     job.id,
                     error.message
@@ -592,7 +599,7 @@ async function runWorker() {
 
             } catch (error) {
                 console.error(
-                    '[CANDIDATE QUALITY V2]',
+                    '[CANDIDATE QUALITY V3]',
                     job.id,
                     error.message
                 );
@@ -608,7 +615,7 @@ async function runWorker() {
     } catch (error) {
 
         console.error(
-            '[COVER QUALITY V2] Worker:',
+            '[COVER QUALITY V3] Worker:',
             error.message
         );
 
@@ -653,7 +660,7 @@ export function startEventCoverQualityWorker() {
     started = true;
 
     console.log(
-        '[COVER QUALITY V2] Worker avviato.',
+        '[COVER QUALITY V3] Worker avviato.',
         'Versione:',
         COVER_QUALITY_VERSION
     );

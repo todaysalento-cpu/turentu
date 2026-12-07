@@ -1,3 +1,5 @@
+import { analyzeLocalVisualQuality } from './event-cover-visual.service.js';
+
 import {
     analyzeCoverQuality,
     COVER_QUALITY_VERSION
@@ -26,6 +28,16 @@ export async function analyzeEventCover(
         cachedTechnical ??
         await analyzeCoverQuality(buffer);
 
+    let localVisual = null;
+
+    if (
+        process.env.EVENT_COVER_QUALITY_LOCAL_VISUAL_ENABLED
+            === 'true'
+    ) {
+        localVisual =
+            await analyzeLocalVisualQuality(buffer);
+    }
+
     let ai = null;
     let aiDeferred = false;
 
@@ -49,6 +61,11 @@ export async function analyzeEventCover(
 
     const metrics = {
         ...technical.metrics,
+
+        ...(localVisual ?? {}),
+
+        localVisualCompleted:
+            localVisual !== null,
 
         aestheticScore:
             ai?.aestheticScore ?? null,
@@ -92,6 +109,24 @@ export async function analyzeEventCover(
 
     Object.assign(metrics, {
         scoringVersion: COVER_QUALITY_VERSION,
+
+        localVisualScore:
+            score.localVisualScore,
+
+        localVisualCoverage:
+            score.localVisualCoverage,
+
+        aiVisualScore:
+            score.aiVisualScore,
+
+        aiVisualCoverage:
+            score.aiVisualCoverage,
+
+        visualSource:
+            score.visualSource,
+
+        visualClassification:
+            score.visualClassification,
 
         technicalScore:
             score.technicalScore,

@@ -133,13 +133,22 @@ if (rankingEnabled) {
   const hasTextSearch =
     typeof nome === 'string' && nome.trim() !== '';
 
-  const qualityWeight = hasTextSearch
-    ? 0.15
-    : requestedOrder === 'vicinanza' && hasGeo
-      ? 0.25
-      : requestedOrder === 'in_evidenza'
-        ? 0.60
-        : 0.40;
+  const qualityWeight =
+    requestedOrder === 'data'
+      ? 0
+      : requestedOrder === 'qualita'
+        ? 1
+        : hasTextSearch
+          ? 0.10
+          : requestedOrder === 'vicinanza' && hasGeo
+            ? 0.25
+            : requestedOrder === 'in_evidenza'
+              ? 0.70
+              : requestedOrder === 'home'
+                ? 0.60
+                : requestedOrder === 'categoria'
+                  ? 0.50
+                  : 0.30;
 
   const versionIndex = paramIndex++;
   queryParams.push(COVER_QUALITY_VERSION);
@@ -213,15 +222,51 @@ if (rankingEnabled) {
 
         CASE
           WHEN jsonb_typeof(
+            (
+    CASE
+        WHEN jsonb_typeof(
+            q.quality_metrics->'thumbnailClarityScore'
+        ) = 'number'
+        THEN q.quality_metrics->'thumbnailClarityScore'
+        WHEN jsonb_typeof(
             q.quality_metrics->'thumbnailReadabilityScore'
+        ) = 'number'
+        THEN q.quality_metrics->'thumbnailReadabilityScore'
+        ELSE NULL
+    END
+)
           ) = 'number'
           THEN
             CASE
               WHEN (
-                q.quality_metrics->>'thumbnailReadabilityScore'
+                ((
+    CASE
+        WHEN jsonb_typeof(
+            q.quality_metrics->'thumbnailClarityScore'
+        ) = 'number'
+        THEN q.quality_metrics->'thumbnailClarityScore'
+        WHEN jsonb_typeof(
+            q.quality_metrics->'thumbnailReadabilityScore'
+        ) = 'number'
+        THEN q.quality_metrics->'thumbnailReadabilityScore'
+        ELSE NULL
+    END
+) #>> '{}')
               )::numeric BETWEEN 0 AND 100
               THEN (
-                q.quality_metrics->>'thumbnailReadabilityScore'
+                ((
+    CASE
+        WHEN jsonb_typeof(
+            q.quality_metrics->'thumbnailClarityScore'
+        ) = 'number'
+        THEN q.quality_metrics->'thumbnailClarityScore'
+        WHEN jsonb_typeof(
+            q.quality_metrics->'thumbnailReadabilityScore'
+        ) = 'number'
+        THEN q.quality_metrics->'thumbnailReadabilityScore'
+        ELSE NULL
+    END
+) #>> '{}')
               )::numeric
               ELSE NULL
             END
@@ -229,6 +274,22 @@ if (rankingEnabled) {
         END AS cover_thumbnail_score,
 
         q.quality_version AS cover_quality_version,
+
+        q.quality_metrics->>'visualSource'
+          AS cover_visual_source,
+
+        q.quality_metrics->>'visualClassification'
+          AS cover_visual_classification,
+
+        CASE
+          WHEN jsonb_typeof(
+            q.quality_metrics->'localVisualScore'
+          ) = 'number'
+          THEN (
+            q.quality_metrics->>'localVisualScore'
+          )::numeric
+          ELSE NULL
+        END AS cover_local_visual_score,
 
         CASE
           WHEN e.data_inizio <= NOW()
@@ -274,7 +335,7 @@ if (rankingEnabled) {
             THEN 50
 
           WHEN v.cover_relevance_score IS NULL
-            THEN 50
+            THEN v.cover_visual_score
 
           WHEN v.cover_relevance_score < 85
             THEN ROUND(

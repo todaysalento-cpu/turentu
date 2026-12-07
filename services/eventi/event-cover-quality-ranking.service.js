@@ -45,9 +45,7 @@ export function getCandidateQuality(candidate) {
         visualScore,
         relevanceScore,
 
-        evaluated:
-            visualScore !== null &&
-            relevanceScore !== null
+        evaluated: visualScore !== null
     };
 }
 
@@ -64,6 +62,13 @@ export function effectiveCandidateScore(candidate) {
         visualScore,
         relevanceScore
     } = quality;
+
+    // La pertinenza non valutata non equivale
+    // a pertinenza insufficiente.
+
+    if (relevanceScore === null) {
+        return visualScore;
+    }
 
     // Immagine estranea o contraddittoria.
 

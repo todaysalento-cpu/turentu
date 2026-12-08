@@ -74,3 +74,19 @@ test('conserva le fonti Brave oltre il limite di analisi immediata',async()=>{
     assert.ok(offsets.includes('1'));
     assert.equal(fonti.length,2);
 });
+
+test('crawler segue sitemap index e ignora domini esterni', async()=>{
+    const maps=[];
+    const result=await estraiEventiFonteWeb('calendario.example',[base+'/eventi'],{
+        network:()=>({
+            readPage:async url=>url===base+'/eventi' ? '<main></main>' : `<main>${card('2032-05-01','tour','Tour')}</main>`,
+            readSitemap:async url=>{
+                maps.push(url);
+                return url.endsWith('/sitemap.xml') ? `<sitemapindex><sitemap><loc>${base}/events.xml</loc></sitemap><sitemap><loc>https://other.example/map.xml</loc></sitemap></sitemapindex>` : `<urlset><url><loc>${base}/eventi/tour</loc></url><url><loc>https://other.example/eventi/test</loc></url></urlset>`;
+            }
+        })
+    });
+    assert.deepEqual(maps,[base+'/sitemap.xml',base+'/events.xml']);
+    assert.equal(result.schede.length,1);
+    assert.ok(result.pagine.every(page=>page.url.startsWith(base+'/')));
+});

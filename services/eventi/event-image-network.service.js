@@ -64,7 +64,7 @@ async function resolvePublicIP(hostname) {
   }
 }
 
-async function readText(value, robots, domains) {
+async function readText(value, robots, domains, xml = false) {
   const url = validateUrl(value, domains);
   const address = await resolvePublicIP(url.hostname);
 
@@ -85,7 +85,7 @@ async function readText(value, robots, domains) {
 
       headers: {
         'User-Agent': USER_AGENT,
-        'Accept': robots ? 'text/plain' : 'text/html',
+        'Accept': robots ? 'text/plain' : xml ? 'application/xml, text/xml' : 'text/html',
         'Accept-Encoding': 'identity'
       }
 
@@ -108,7 +108,7 @@ async function readText(value, robots, domains) {
 
       const validType = robots
         ? contentType.includes('text/plain')
-        : contentType.includes('text/html');
+        : xml ? /(?:application|text)\/xml(?:;|$)/.test(contentType) : contentType.includes('text/html');
 
       if (!validType) {
         res.resume();
@@ -201,14 +201,15 @@ export function createEventImageNetwork({domains=ALLOWED_DOMAINS,maxPageCrawlDel
     return robotsCache.get(origin);
   }
 
-  async function readPage(value) {
+  async function readPage(value, xml = false) {
     const url = validateUrl(value, domains);
     url.hash = '';
 
     const key = url.href;
+    const cacheKey = (xml ? "xml:" : "html:") + key;
 
-    if (pageCache.has(key)) {
-      return pageCache.get(key);
+    if (pageCache.has(cacheKey)) {
+      return pageCache.get(cacheKey);
     }
 
     const robots = await getRobots(url).catch(cause => {
@@ -232,9 +233,9 @@ export function createEventImageNetwork({domains=ALLOWED_DOMAINS,maxPageCrawlDel
       Math.max(2000, crawlDelay * 1000)
     );
 
-    const html = await readText(key, false, domains);
+    const html = await readText(key, false, domains, xml);
 
-    pageCache.set(key, html);
+    pageCache.set(cacheKey, html);
 
     return html;
   }
@@ -250,6 +251,7 @@ export function createEventImageNetwork({domains=ALLOWED_DOMAINS,maxPageCrawlDel
 
   return {
     readPage,
+    readSitemap: value => readPage(value, true),
     checkImageAccess
   };
 }

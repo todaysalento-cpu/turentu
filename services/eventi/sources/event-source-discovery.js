@@ -56,7 +56,7 @@ function htmlEvents($, page, limit) {
         });
         const url = publicUrl(link.attr('href') ?? $(fallbackLink).attr('href'), page);
         const title = (heading.text().trim() || $(fallbackLink).text().trim()).slice(0,180);
-        if (!title || !url || url.hostname !== page.hostname || url.href === page.href) continue;
+        if (!title || !url || url.hostname !== page.hostname || (url.href === page.href && !detailPath.test(page.pathname))) continue;
         const image = card.find('img').first();
         events.push({
             titolo:title, data:date.slice(0,40), url:url.href,
@@ -181,11 +181,38 @@ function evaluate(events, pages, keywords, limite=10) {
     };
 }
 
+// Sitemap requests use the same protected network reader as HTML pages.
+async function sitemapCandidates(reader, seeds, keywords, maxMaps=3) {
+    if (!reader.readSitemap) return [];
+    const origin = new URL(seeds[0][0]).origin;
+    const pending = [origin + '/sitemap.xml'];
+    const seen = new Set(pending);
+    const found = new Map();
+    for (let i=0; i<pending.length && i<maxMaps; i++) {
+        try {
+            const $ = load(await reader.readSitemap(pending[i]), {xmlMode:true});
+            for (const node of $('sitemapindex > sitemap > loc, urlset > url > loc').toArray().slice(0,5000)) {
+                const url = publicUrl($(node).text().trim(), origin);
+                if (!url || url.origin !== origin) continue;
+                if ($(node).parent().is('sitemap')) {
+                    if (!seen.has(url.href) && pending.length<maxMaps) {
+                        seen.add(url.href); pending.push(url.href);
+                    }
+                } else if (detailPath.test(url.pathname) || agendaPath.test(url.pathname)) {
+                    found.set(url.href, relevance(keywords,[url.pathname]));
+                }
+            }
+        } catch { /* Optional sitemap; HTML remains available. */ }
+    }
+    return [...found].sort((a,b)=>b[1]-a[1]).slice(0,30).map(([url])=>[url,'']);
+}
+
 async function sampleSource(reader, queue, keywords, {maxPages=3, limit=12}={}) {
     const sample = new Map();
     const byPage = new Map();
     const pages = [];
     const seen = new Set(queue.map(([url]) => url));
+    let sitemapAttempted = false;
     for (const [url, title] of queue) {
         try {
             const html = await reader.readPage(url);
@@ -206,7 +233,7 @@ async function sampleSource(reader, queue, keywords, {maxPages=3, limit=12}={}) 
             }
             if (queue.length < maxPages) {
                 const $ = load(html);
-                const eventLinks = $('main a[href], article a[href], [role="main"] a[href]').toArray();
+                const eventLinks = $('main a[href], article a[href], [role="main"] a[href], nav a[href]').toArray();
                 const next = publicUrl($('[rel~="next"][href]').first().attr('href'),page);
                 if (maxPages > 3 && next?.hostname === page.hostname && !seen.has(next.href)) {
                     seen.add(next.href);
@@ -219,11 +246,18 @@ async function sampleSource(reader, queue, keywords, {maxPages=3, limit=12}={}) 
                     if (queue.length >= maxPages) break;
                     const detail = publicUrl(href, page);
                     if (!detail || detail.hostname !== page.hostname || seen.has(detail.href) ||
-                        (!detailPath.test(detail.pathname) &&
+                        (!detailPath.test(detail.pathname) && !agendaPath.test(detail.pathname) &&
                          (!keywords.length || label.trim().length < 8 || relevance(keywords,[label,detail.pathname]) < 0.6))) continue;
                     seen.add(detail.href);
                     queue.push([detail.href, label.trim().slice(0, 180)]);
                     if (queue.length === maxPages) break;
+                }
+            }
+            if (!sitemapAttempted && queue.length < maxPages && !events.length && queue.length === pages.length+1) {
+                sitemapAttempted = true;
+                for (const candidate of await sitemapCandidates(reader,queue,keywords)) {
+                    if (queue.length >= maxPages) break;
+                    if (!seen.has(candidate[0])) { seen.add(candidate[0]); queue.push(candidate); }
                 }
             }
             const $ = load(html);
@@ -232,7 +266,7 @@ async function sampleSource(reader, queue, keywords, {maxPages=3, limit=12}={}) 
                 !$('main article, main time').length && $('script[src]').length);
             pages.push({ url, leggibile:true, eventi:events.length, dinamica });
         } catch {
-            pages.push({ url, leggibile: false });
+            pages.push({ url, leggibile: false, errore: "LETTURA_O_ANALISI_FALLITA" });
         }
     }
     return {sample,pages};
@@ -243,7 +277,7 @@ export async function estraiEventiFonteWeb(dominio, urls, {network=createEventIm
     const pages = indirizzi.slice(0,3).map(url => publicUrl(url))
         .filter(page => page && normalizeHost(page.hostname)===normalizeHost(dominio));
     const reader = network({domains:new Set(pages.map(page => page.hostname)),maxPageCrawlDelay:8});
-    const {sample,pages:esiti} = await sampleSource(reader,pages.map(page => [page.href,'']),[],{maxPages:8,limit:100});
+    const {sample,pages:esiti} = await sampleSource(reader,pages.map(page => [page.href,'']),[],{maxPages:20,limit:100});
     if (!esiti.some(pagina => pagina.leggibile)) throw new Error('FONTE_WEB_NON_LEGGIBILE');
     return evaluate(sample,esiti,[],100);
 }

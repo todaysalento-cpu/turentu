@@ -105,6 +105,27 @@ export function immaginiProduzione(html,pagina,event,crediti) {
 const mesiItaliani='gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre'.split(' ');
 const partiTitolo=valore=>String(valore??'').trim().split(/\s+[-\u2013\u2014|]\s+/u,2);
 
+// Keep responsive variants within the same visual element; never scan unrelated scripts.
+export function variantiImmagineEvento($, nodo) {
+    const el=$(nodo);
+    const valori=[];
+    const add=(url, peso=0)=>{if(url&&!/^(?:data:|blob:|javascript:)/i.test(url)&&! /\b(?:logo|avatar|banner|pixel|placeholder|icon[ae]?)\b/iu.test(normalizza(url))) valori.push({url,peso});};
+    const srcset=value=>{
+        if(!value||/data:/i.test(value)) return;
+        for(const part of value.split(',')){
+            const m=part.trim().match(/^(\S+)(?:\s+(\d+(?:\.\d+)?)(w|x))?$/);
+            if(m) add(m[1],m[3]==='x'?Number(m[2])*1000:Number(m[2]||0));
+        }
+    };
+    for(const source of el.closest('picture').find('source').toArray()){
+        srcset($(source).attr('srcset')); srcset($(source).attr('data-srcset'));
+    }
+    for(const attr of ['srcset','data-srcset','data-lazy-srcset']) srcset(el.attr(attr));
+    for(const attr of ['data-original','data-lazy-src','data-src','src']) add(el.attr(attr));
+    for(const m of (el.attr('style')||'').matchAll(/background(?:-image)?\s*:[^;]*?url\(\s*(['"]?)([^)'"\s]+)\1\s*\)/gi)) add(m[2]);
+    return [...new Set(valori.sort((a,b)=>b.peso-a.peso).map(v=>v.url))].slice(0,8);
+}
+
 function immagineNelBloccoEvento($,corrisponde,comune,data) {
     if(!comune) return null;
     const [anno,mese,giornoEvento]=data.split('-');
@@ -121,14 +142,13 @@ function immagineNelBloccoEvento($,corrisponde,comune,data) {
         const testo=' '+normalizza(blocco.text().replace(/\s+/gu,' '))+' ';
         const date=blocco.find('time[datetime]').toArray().map(time=>$(time).attr('datetime')?.slice(0,10));
         if(!testo.includes(' '+comune+' ')||!(date.length?date.includes(data):dataEvento.test(testo))) continue;
-        const immagini=blocco.find('img').toArray().filter(img=>
+        const immagini=blocco.find('img, [style*="background" i]').toArray().filter(img=>
             !/\b(?:logo|avatar|banner|pixel|placeholder|icon[ae]?)\b/iu.test(normalizza([
-                $(img).attr('alt'),$(img).attr('class'),$(img).attr('src'),$(img).attr('data-src')
+                $(img).attr('alt'),$(img).attr('class'),$(img).attr('src'),$(img).attr('data-src'),$(img).attr('style')
             ].join(' '))));
         if(immagini.length!==1) continue;
-        const immagine=$(immagini[0]);
-        const url=immagine.attr('data-src')||immagine.attr('data-lazy-src')||immagine.attr('src');
-        if(url) return url;
+        const urls=variantiImmagineEvento($,immagini[0]);
+        if(urls.length) return urls;
     }
     return null;
 }
@@ -194,7 +214,9 @@ export function immaginiCopertina(html,pagina,event,originale=false) {
             }
         }
     }
-    if(!candidati.size&&!metadatiEvento) aggiungi(immagineNelBloccoEvento($,corrisponde,comune,data),60);
+    if(!candidati.size&&!metadatiEvento) {
+        for(const url of immagineNelBloccoEvento($,corrisponde,comune,data)||[]) aggiungi(url,60);
+    }
     return candidati;
 }
 

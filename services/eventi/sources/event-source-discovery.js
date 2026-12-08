@@ -248,9 +248,9 @@ export async function estraiEventiFonteWeb(dominio, urls, {network=createEventIm
     return evaluate(sample,esiti,[],100);
 }
 
-async function searchBrave(query, key, fetchWeb) {
+async function searchBrave(query, key, fetchWeb, offset=0) {
     const searchUrl = new URL('https://api.search.brave.com/res/v1/web/search');
-    searchUrl.search = new URLSearchParams({ q: query, count: '20', country: 'IT', search_lang: 'it' });
+    searchUrl.search = new URLSearchParams({ q: query, count: '20', offset: String(offset), country: 'IT', search_lang: 'it' });
     const response = await fetchWeb(searchUrl, {
         headers: { Accept: 'application/json', 'X-Subscription-Token': key },
         signal: AbortSignal.timeout(6000), redirect: 'error'
@@ -261,15 +261,33 @@ async function searchBrave(query, key, fetchWeb) {
 }
 
 export async function discoverEventSources(query, { db, key, fetchWeb = fetch,
-    network = createEventImageNetwork }) {
+    network = createEventImageNetwork, budget = {} }) {
     const keywords = queryTerms(query);
     const queryBase = keywords.join(' ') || query;
-    const variants = new Set([query,'calendario eventi '+queryBase,'cartellone '+queryBase,
+    const bounded = (value, fallback, max) => Number.isInteger(value) ? Math.max(1, Math.min(max,value)) : fallback;
+    const maxDomains = bounded(budget.maxDomains,120,200);
+    const maxAnalyzed = bounded(budget.maxAnalyzed,24,60);
+    const maxRequests = bounded(budget.maxRequests,12,24);
+    const maxPages = bounded(budget.maxPages,4,8);
+    const variants = [...new Set([query,'calendario eventi '+queryBase,'cartellone '+queryBase,
         'agenda comune '+queryBase,'programma pro loco '+queryBase,
-        'cosa fare '+queryBase,'eventi turismo '+queryBase]);
-    const searches = await Promise.allSettled([...variants].map(variant => searchBrave(variant,key,fetchWeb)));
-    if (searches.every(search => search.status === 'rejected')) throw searches[0].reason;
-    const lists = searches.map(search => search.value ?? []);
+        'cosa fare '+queryBase,'eventi turismo '+queryBase,
+        'associazioni culturali '+queryBase,'manifestazioni '+queryBase])];
+    const jobs = variants.map(variant => [variant,0]);
+    for (const variant of variants) jobs.push([variant,1]);
+    const lists = [];
+    let firstError;
+    let rateLimited = false;
+    // Sequential requests avoid the previous burst of simultaneous Brave calls.
+    for (const [variant,offset] of jobs.slice(0,maxRequests)) {
+        if (rateLimited) break;
+        try { lists.push(await searchBrave(variant,key,fetchWeb,offset)); }
+        catch (error) {
+            firstError ??= error;
+            if (/BRAVE_HTTP_(429|401|403)$/.test(error.message)) rateLimited = true;
+        }
+    }
+    if (!lists.length) throw firstError ?? new Error('BRAVE_NO_RESPONSE');
     const results = Array.from({length:Math.max(...lists.map(list => list.length))},
         (_,index) => lists.map(list => list[index])).flat();
     const groups = new Map();
@@ -305,25 +323,29 @@ export async function discoverEventSources(query, { db, key, fetchWeb = fetch,
     const candidates = [...groups].map(([domain,hits]) => {
         const ranked = [...hits].sort((a,b) =>
             (b[1].score+0.35*Number(b[1].agenda))-(a[1].score+0.35*Number(a[1].agenda)));
-        return {domain,hits:ranked.slice(0,2),score:ranked[0][1].score+0.35*Number(ranked[0][1].agenda)};
-    }).sort((a,b) => b.score-a.score || Number(known.has(a.domain))-Number(known.has(b.domain))).slice(0,60);
-    const daAnalizzare = candidates.slice(0,18);
+        return {domain,hits:ranked.slice(0,Math.min(3,maxPages)),score:ranked[0][1].score+0.35*Number(ranked[0][1].agenda)};
+    }).sort((a,b) => b.score-a.score || Number(known.has(a.domain))-Number(known.has(b.domain))).slice(0,maxDomains);
+    const daAnalizzare = candidates.slice(0,maxAnalyzed);
     const hosts = new Set(daAnalizzare.flatMap(candidate => candidate.hits.map(([url]) => new URL(url).hostname)));
     if (daAnalizzare.some(({domain}) => teatroRomaHost(domain))) hosts.add(new URL(teatroRomaCalendario).hostname);
     const reader = network({ domains:hosts, maxPageCrawlDelay:8 });
-    const sources = await Promise.all(candidates.map(async ({domain,hits},index) => {
+    const sources = [];
+    const analyze = async ({domain,hits},index) => {
         const queue = hits.map(([url,hit]) => [url,hit.title]);
         if (teatroRomaHost(domain) && !queue.some(([url]) => url===teatroRomaCalendario)) {
             queue.unshift([teatroRomaCalendario,'Calendario Teatro di Roma']);
         }
         const dominio = known.get(domain)?.dominio ?? new URL(queue[0][0]).hostname;
         const {sample,pages} = index<daAnalizzare.length
-            ? await sampleSource(reader,queue,keywords,{limit:30})
+            ? await sampleSource(reader,queue.slice(0,maxPages),keywords,{limit:30,maxPages})
             : {sample:new Map(),pages:queue.map(([url,titolo])=>({url,titolo,leggibile:null}))};
         const quality = evaluate(sample,pages,keywords,20);
         return {dominio,censita:known.has(domain),riuso_verificato:Boolean(known.get(domain)?.riuso_verificato),
             ricorrente:quality.pertinenti>=2, anteprima_salvata:Boolean(known.get(domain)?.pagine_anteprima_eventi?.length), ...quality};
-    }));
+    };
+    for (let i=0;i<candidates.length;i+=6) {
+        sources.push(...await Promise.all(candidates.slice(i,i+6).map((candidate,index)=>analyze(candidate,i+index))));
+    }
     return sources.sort((a,b) => Number(Boolean(b.pertinenti))-Number(Boolean(a.pertinenti)) ||
         Number(b.ricorrente)-Number(a.ricorrente) || b.pertinenti-a.pertinenti ||
         (b.punteggio ?? -1)-(a.punteggio ?? -1) || Number(a.censita)-Number(b.censita));

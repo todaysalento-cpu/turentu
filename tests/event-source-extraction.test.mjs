@@ -49,11 +49,28 @@ test('conserva le fonti Brave oltre il limite di analisi immediata',async()=>{
     const urls=Array.from({length:20},(_,index)=>'https://fonte'+index+'.example/eventi');
     let lette=0;
     const fonti=await discoverEventSources('eventi Puglia',{
-        db:{query:async()=>({rows:[]})},key:'test',
+        db:{query:async()=>({rows:[]})},key:'test',budget:{maxAnalyzed:18},
         fetchWeb:async()=>new Response(JSON.stringify({web:{results:urls.map(url=>({url,title:'Eventi Puglia'}))}})),
         network:()=>({readPage:async()=>{lette++;return '<main></main>';}})
     });
     assert.equal(fonti.length,20);
     assert.equal(lette,18);
     assert.equal(fonti.filter(fonte=>fonte.pagine[0].leggibile===null).length,2);
+});
+
+ test('discovery pagina Brave e interrompe le richieste dopo 429',async()=>{
+    const {discoverEventSources}=await import('../services/eventi/sources/event-source-discovery.js');
+    const offsets=[];
+    const fonti=await discoverEventSources('eventi Puglia',{
+        db:{query:async()=>({rows:[]})},key:'test',budget:{maxAnalyzed:1,maxRequests:12},
+        fetchWeb:async url=>{
+            const offset=url.searchParams.get('offset'); offsets.push(offset);
+            if(offsets.length===11) return new Response('',{status:429});
+            return new Response(JSON.stringify({web:{results:[{url:`https://fonte${offset}.example/eventi`,title:'Eventi Puglia'}]}}));
+        },
+        network:()=>({readPage:async()=>'<main></main>'})
+    });
+    assert.equal(offsets.length,11);
+    assert.ok(offsets.includes('1'));
+    assert.equal(fonti.length,2);
 });

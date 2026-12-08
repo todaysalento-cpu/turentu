@@ -40,6 +40,54 @@ function cover(value, page) {
     return null;
 }
 
+// Conservative fallback: explicit year, valid calendar date, no inferred time.
+function italianDate(text) {
+    const months = 'gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre'.split(' ');
+    const matches = [...String(text).matchAll(/\b(\d{1,2})\s+(gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre)\s+(20\d{2})\b/giu)];
+    const numeric = [...String(text).matchAll(/\b(\d{1,2})[/.](\d{1,2})[/.](20\d{2})\b/gu)];
+    if (matches.length + numeric.length !== 1) return null;
+    const m = matches[0] ?? numeric[0];
+    const month = matches.length ? months.indexOf(m[2].toLowerCase())+1 : Number(m[2]);
+    const date = `${m[3]}-${String(month).padStart(2,'0')}-${m[1].padStart(2,'0')}`;
+    const stamp = Date.parse(date);
+    if (!Number.isFinite(stamp) || new Date(stamp).toISOString().slice(0,10)!==date) return null;
+    const times = [...String(text).matchAll(/\b(?:ore|alle)\s+([01]?\d|2[0-3])[:.]([0-5]\d)\b/giu)];
+    return times.length===1 ? `${date}T${times[0][1].padStart(2,'0')}:${times[0][2]}` : date;
+}
+
+function universalHtmlEvents($, page, limit) {
+    const scope = $('main, [role="main"]').length ? $('main, [role="main"]') : $('body');
+    const events = [];
+    const seen = new Set();
+    for (const node of scope.find('article, li, tr, [class*="event-card"], [class*="event-item"], [class*="evento"]').toArray().slice(0,400)) {
+        const card = $(node);
+        if (card.find('article, tr, [class*="event-card"], [class*="event-item"]').length) continue;
+        const heading = card.find('h2,h3,h4,[itemprop="name"],.event-title,.titolo-evento').first();
+        const link = heading.closest('a[href]').add(heading.find('a[href]')).first();
+        const fallback = card.find('a[href]').toArray().find(a => {
+            const url = publicUrl($(a).attr('href'),page);
+            return url && detailPath.test(url.pathname);
+        });
+        const url = publicUrl(link.attr('href') ?? $(fallback).attr('href'),page);
+        const title = (heading.text().trim() || $(fallback).text().trim()).slice(0,180);
+        if (!title || !url || url.hostname!==page.hostname || !detailPath.test(url.pathname)) continue;
+        const copy = card.clone(); copy.find("td, th, p, div, span, br, a, h2, h3, h4").after(" "); const text = copy.text().replace(/\s+/gu,' ').trim();
+        if (text.length>2500 || /\b(?:dal|fino al)\s+\d/iu.test(text) || /\b\d{1,2}\s*[-–]\s*\d{1,2}\b/u.test(text)) continue;
+        const date = italianDate(text);
+        if (!date) continue;
+        const key = JSON.stringify([url.href,normalize(title),date]);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const image = card.find('img').first();
+        events.push({titolo:title,data:date,url:url.href,
+            comune:card.find('[itemprop~="addressLocality"],.event-city,.comune').first().text().trim().slice(0,100),
+            sede:card.find('[itemprop~="location"],.event-location,.event-venue,.luogo').first().text().trim().slice(0,100),
+            immagine:cover(image.attr('data-src') ?? image.attr('data-lazy-src') ?? image.attr('src'),page),strutturato:false});
+        if (events.length>=limit) break;
+    }
+    return events;
+}
+
 function htmlEvents($, page, limit) {
     const events = [];
     const scope = $('main, [role="main"]').length ? $('main, [role="main"]') : $('body');
@@ -127,6 +175,8 @@ function samplePage(html, page, fallbackTitle, limit) {
     if (events.length) return events;
     const cards = htmlEvents($, page, limit);
     if (cards.length) return cards;
+    const universal = universalHtmlEvents($, page, limit);
+    if (universal.length) return universal;
     const title = $('h1').first().text().trim();
     const date = $('main time[datetime], article time[datetime]').first().attr('datetime');
     const detail = detailPath.test(page.pathname);

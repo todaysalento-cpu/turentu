@@ -90,3 +90,21 @@ test('crawler segue sitemap index e ignora domini esterni', async()=>{
     assert.equal(result.schede.length,1);
     assert.ok(result.pagine.every(page=>page.url.startsWith(base+'/')));
 });
+
+
+test('fallback HTML italiano: schede e tabelle con date esplicite',async()=>{
+    const url=base+'/eventi';
+    const result=await estraiEventiFonteWeb('calendario.example',[url],{network:fixture({[url]:`<main>
+      <article><h2><a href="/eventi/jazz">Jazz</a></h2><p>12 maggio 2032 ore 21:30</p><span class="comune">Lecce</span><img data-lazy-src="/jazz.jpg"></article>
+      <table><tr><td><a href="/eventi/teatro">Teatro</a></td><td>13/05/2032</td></tr></table>
+      <article><h2><a href="/eventi/errore">Errore</a></h2><p>31 febbraio 2032</p></article>
+      <article><h2><a href="/eventi/intervallo">Intervallo</a></h2><p>dal 12 al 14 maggio 2032</p></article>
+      <article><h2><a href="/eventi/senza-anno">Senza anno</a></h2><p>12 maggio</p></article>
+      </main>`})});
+    assert.equal(result.schede.length,2);
+    const jazz=result.schede.find(e=>e.titolo==='Jazz');
+    assert.equal(jazz.data,'2032-05-12T21:30');
+    assert.equal(jazz.comune,'Lecce');
+    assert.equal(jazz.immagine,base+'/jazz.jpg');
+    assert.equal(result.schede.find(e=>e.titolo==='Teatro').data,'2032-05-13');
+});

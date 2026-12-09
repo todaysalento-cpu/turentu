@@ -299,3 +299,5 @@ import {
 } from "./workers/event-cover-quality.worker.js";
 
 startEventCoverQualityWorker();
+import { startSocialPublisherWorker } from './workers/social-publisher.worker.js';
+startSocialPublisherWorker();

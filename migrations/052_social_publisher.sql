@@ -1,0 +1,13 @@
+BEGIN;
+CREATE TABLE public.social_settings (id integer PRIMARY KEY CHECK(id=1), enabled boolean NOT NULL DEFAULT false, require_approval boolean NOT NULL DEFAULT true, daily_limit integer NOT NULL DEFAULT 5 CHECK(daily_limit BETWEEN 1 AND 100));
+INSERT INTO public.social_settings(id) VALUES(1);
+CREATE TABLE public.social_accounts (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, platform text NOT NULL CHECK(platform IN ('facebook','instagram','threads')), external_id text NOT NULL, enabled boolean NOT NULL DEFAULT false, UNIQUE(platform,external_id));
+CREATE TABLE public.social_posts (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, source_type text NOT NULL, source_ref text NOT NULL, body text NOT NULL, image_url text, target_url text, status text NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','approved','cancelled')), created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(source_type,source_ref));
+CREATE TABLE public.social_publications (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, post_id bigint NOT NULL REFERENCES public.social_posts(id), account_id bigint NOT NULL REFERENCES public.social_accounts(id), scheduled_at timestamptz NOT NULL, status text NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','simulated','cancelled','published','error','uncertain')), external_id text, simulated_at timestamptz, UNIQUE(post_id,account_id));
+CREATE INDEX social_publications_due_idx ON public.social_publications(scheduled_at) WHERE status='pending';
+CREATE TABLE public.social_rules (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text NOT NULL, enabled boolean NOT NULL DEFAULT false, config jsonb NOT NULL DEFAULT '{}');
+CREATE TABLE public.social_templates (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text NOT NULL, body text NOT NULL);
+CREATE TABLE public.social_campaigns (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text NOT NULL, config jsonb NOT NULL DEFAULT '{}');
+CREATE TABLE public.social_metrics (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, publication_id bigint NOT NULL REFERENCES public.social_publications(id), measured_at timestamptz NOT NULL DEFAULT now(), metrics jsonb NOT NULL DEFAULT '{}');
+CREATE TABLE public.social_logs (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, publication_id bigint REFERENCES public.social_publications(id), action text NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+COMMIT;

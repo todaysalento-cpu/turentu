@@ -94,9 +94,10 @@ function calendarioSingolo(ics) {
     return data && (!fine || pianificazione(fine.split(':')[1])?.giorno===data.giorno) ? data : null;
 }
 
-export async function anteprimaTaccoDiBacco({limite=25, adesso=new Date(), fetchFonte=fetch}={}) {
+export async function anteprimaTaccoDiBacco({limite=25, offset=0, adesso=new Date(), fetchFonte=fetch}={}) {
     if (!Number.isInteger(limite) || limite<1 || limite>100) throw new Error('LIMITE_TACCO_DI_BACCO_NON_VALIDO');
-    const oggi = giornoItaliano(adesso);
+
+   if (!Number.isSafeInteger(offset) || offset<0) throw new Error('OFFSET_TACCO_DI_BACCO_NON_VALIDO');const oggi = giornoItaliano(adesso);
     const agenda = load(await leggiFonte(AGENDA, fetchFonte));
     const schede = new Map();
     for (const link of agenda('a[href]').toArray()) {
@@ -107,10 +108,14 @@ export async function anteprimaTaccoDiBacco({limite=25, adesso=new Date(), fetch
         if (url.origin===new URL(AGENDA).origin && id) schede.set(id, url.origin+url.pathname);
     }
     if (!schede.size) throw new Error('AGENDA_TACCO_DI_BACCO_SENZA_SCHEDE');
-    const statistiche = {schede_rilevate:schede.size, schede_lette:0, schede_non_leggibili:0, senza_data_singola:0};
+    const elencoSchede = [...schede];
+   const offsetEffettivo = offset % elencoSchede.length;
+   const batch = elencoSchede.slice(offsetEffettivo, offsetEffettivo + limite);
+   const prossimoOffset = offsetEffettivo + batch.length >= elencoSchede.length ? 0 : offsetEffettivo + batch.length;
+   const statistiche = {schede_rilevate:schede.size, schede_lette:0, schede_non_leggibili:0, senza_data_singola:0};
     const candidati = [];
     const schedeDaVerificare = [];
-    for (const [id,url] of [...schede].slice(0,limite)) {
+    for (const [id,url] of batch) {
         try {
             const $ = load(await leggiFonte(url, fetchFonte));
             const eventi = $('script[type="application/ld+json"]').toArray().flatMap(script=>{
@@ -154,5 +159,5 @@ export async function anteprimaTaccoDiBacco({limite=25, adesso=new Date(), fetch
         }
     }
     if (!statistiche.schede_lette) throw new Error('SCHEDE_TACCO_DI_BACCO_NON_LEGGIBILI');
-    return riepilogaAnteprima(SORGENTE,candidati,limite,{...statistiche, schede_da_verificare:schedeDaVerificare});
+    return riepilogaAnteprima(SORGENTE,candidati,limite,{...statistiche, offset:offsetEffettivo, prossimo_offset:prossimoOffset, batch_size:batch.length, batch_completato:prossimoOffset===0 && statistiche.schede_non_leggibili===0, schede_da_verificare:schedeDaVerificare});
 }

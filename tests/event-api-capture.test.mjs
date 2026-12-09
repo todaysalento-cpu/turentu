@@ -1,0 +1,11 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createApiCapture} from '../services/eventi/event-api-capture.service.js';
+const url='https://example.org/events?app_code=78887';
+const body=Buffer.from(JSON.stringify({data:[{id:1,nome:'Concerto',inizio:'01-01-2027'}]}));
+const req=(u=url,type='fetch',method='GET')=>({url:()=>u,resourceType:()=>type,method:()=>method});
+const res=(u=url)=>({url:u,status:200,contentType:'application/json',body});
+test('captures authorized JSON without retaining body',()=>{const c=createApiCapture(['example.org']);c.observe(req(),res());c.observe(req(),res());assert.equal(c.results().length,1);assert.equal(c.results()[0].url,url);assert.equal(c.results()[0].requiresApproval,true);assert.equal('body' in c.results()[0],false);});
+test('rejects unknown parameters, hosts, methods and resource types',()=>{const c=createApiCapture(['example.org']);for(const u of ['https://other.org/events',url+'&token=x',url+'&page=secret'])c.observe(req(u),res(u));c.observe(req(url,'document'),res());c.observe(req(url,'xhr','POST'),res());assert.deepEqual(c.results(),[]);});
+test('rejects mismatched URLs, oversized bodies and failed responses',()=>{const c=createApiCapture(['example.org']);c.observe(req(),res('https://example.org/other'));c.observe(req(),{...res(),body:Buffer.alloc(2097153)});c.observe(req(),{...res(),status:429});assert.deepEqual(c.results(),[]);});
+test('caps observations at thirty',()=>{const c=createApiCapture(['example.org']);for(let i=1;i<=35;i++){const u=url+'&page='+i;c.observe(req(u),res(u));}assert.equal(c.results().length,30);});

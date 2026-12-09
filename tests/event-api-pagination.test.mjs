@@ -1,0 +1,11 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {extractApiPages} from '../services/eventi/event-api-pagination.service.js';
+const url='https://example.org/api/eventi?app_code=78887';
+const row=id=>({id,nome:'Concerto',inizio:'01-01-2027 00:00'});
+const ok=body=>({status:200,body});
+test('public pagination ignores internal links and enriches detail',async()=>{const r=await extractApiPages({url,detailUrl:id=>`https://example.org/api/eventi/${id}?app_code=78887`,fetchJson:async s=>{const u=new URL(s);assert.equal(u.hostname,'example.org');assert.equal(u.searchParams.get('app_code'),'78887');if(u.pathname.endsWith('/1'))return ok({data:{...row(1),descrizione:'<p>Test</p>'}});if(u.pathname.endsWith('/2'))return ok({data:row(2)});const p=Number(u.searchParams.get('page'));return ok({data:[row(p)],meta:{current_page:p,last_page:2,total:2},links:{next:'http://events-webserver/internal'}});}});assert.equal(r.complete,true);assert.equal(r.events.length,2);assert.equal(r.details,2);assert.equal(r.events[0].descriptionHtml,'<p>Test</p>');});
+test('stops repeated pages',async()=>{const r=await extractApiPages({url,fetchJson:async()=>ok({data:[row(1)],meta:{last_page:40,total:40}})});assert.equal(r.pages,2);assert.equal(r.complete,false);assert.ok(r.warnings.includes('REPEATED_PAGE'));});
+test('429 stops further requests',async()=>{let calls=0;const r=await extractApiPages({url,detailUrl:()=>url,fetchJson:async()=>{calls++;return {status:429};}});assert.equal(calls,1);assert.ok(r.warnings.includes('RATE_LIMIT'));});
+test('rejects foreign detail origin before transport',async()=>{let calls=0;await assert.rejects(extractApiPages({url,detailUrl:()=> 'https://other.example/a',fetchJson:async()=>{calls++;return ok({data:[row(1)],meta:{last_page:1,total:1}});}}),/UNAPPROVED_API_ORIGIN/);assert.equal(calls,1);});
+test('page cap reports incomplete',async()=>{const r=await extractApiPages({url,maxPages:1,fetchJson:async()=>ok({data:[row(1)],meta:{last_page:2,total:2}})});assert.equal(r.complete,false);assert.equal(r.pages,1);});

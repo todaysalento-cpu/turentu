@@ -1,3 +1,7 @@
+import {
+    registerApiCoverCandidates
+} from './event-api-cover-registration.service.js';
+
 import {createHash} from 'node:crypto';
 import {convertiOraItaliana} from './event-datetime.service.js';
 
@@ -23,24 +27,95 @@ export function importaTaccoDiBacco(db, anteprima, opzioni) {
     return importaEventiFonte(db,anteprima,SORGENTE,opzioni);
 }
 
-export async function importaEventiFonte(db, anteprima, sorgente, {applica=false}={}) {
+export async function importaEventiFonte(db, anteprima, sorgente, {applica=false, authorize=null}={}) {
     const riepilogo = {inseribili:0, inseriti:0, gia_importati:0, possibili_duplicati:0,
         gia_iniziati:0, categorie_aggiornate:0, da_verificare:(anteprima.schede_da_verificare??[]).length, esiti:[]};
-    await db.query('BEGIN');
+    const client = typeof db.connect === 'function' && typeof db.release !== 'function' && typeof db.totalCount === 'number' ? await db.connect() : db;
     try {
-        await db.query("SET LOCAL lock_timeout = '10s'");
-        await db.query('LOCK TABLE public.eventi, public.eventi_sorgenti_esterne IN SHARE ROW EXCLUSIVE MODE');
+        await client.query('BEGIN');
+        await client.query("SET LOCAL lock_timeout = '10s'");
+        if (authorize) await authorize(client);
+        await client.query('LOCK TABLE public.eventi, public.eventi_sorgenti_esterne IN SHARE ROW EXCLUSIVE MODE');
         for (const candidato of anteprima.candidati) {
-            const esito = await importaCandidato(db,candidato,sorgente);
+            const risultato = await importaCandidato(client,candidato,sorgente);
+            const esito = typeof risultato === 'string' ? risultato : risultato.esito;
             riepilogo[esito]++;
-            riepilogo.esiti.push({ref:candidato.ref, titolo:candidato.titolo, esito});
+            riepilogo.esiti.push({ref:candidato.ref, titolo:candidato.titolo, esito, evento_id:applica && typeof risultato === 'object' && risultato.evento_id != null ? String(risultato.evento_id) : null});
         }
-        await db.query(applica ? 'COMMIT' : 'ROLLBACK');
+        await client.query(applica ? 'COMMIT' : 'ROLLBACK');
     } catch (error) {
-        await db.query('ROLLBACK').catch(()=>{});
+        await client.query('ROLLBACK').catch(()=>{});
         throw error;
+    } finally {
+        if (client !== db) client.release();
     }
-    if (applica) riepilogo.inseriti = riepilogo.inseribili;
+    if (applica) {
+        riepilogo.inseriti = riepilogo.inseribili;
+
+        riepilogo.copertine_api = {
+            eventi: 0,
+            ricevute: 0,
+            inserite: 0,
+            nonAutorizzate: 0,
+            nonInserite: 0,
+            nonValide: 0,
+            errori: 0
+        };
+
+        const candidatiPerRef = new Map(
+            anteprima.candidati.map(
+                candidato => [candidato.ref,candidato]
+            )
+        );
+
+        for (const esito of riepilogo.esiti) {
+
+            if (!esito.evento_id) continue;
+
+            const candidato =
+                candidatiPerRef.get(esito.ref);
+
+            if (
+                !candidato ||
+                candidato.fonte_estrazione !== 'API' ||
+                !Array.isArray(candidato.imageCandidates) ||
+                !candidato.imageCandidates.length
+            ) continue;
+
+            try {
+                const risultato =
+                    await registerApiCoverCandidates(db, {
+                        eventoId: esito.evento_id,
+                        titolo: candidato.titolo,
+                        paginaUrl: candidato.url,
+                        imageCandidates:
+                            candidato.imageCandidates
+                    });
+
+                riepilogo.copertine_api.eventi++;
+
+                for (const key of [
+                    'ricevute',
+                    'inserite',
+                    'nonAutorizzate',
+                    'nonInserite',
+                    'nonValide'
+                ]) {
+                    riepilogo.copertine_api[key] +=
+                        Number(risultato[key] || 0);
+                }
+
+            } catch (error) {
+                riepilogo.copertine_api.errori++;
+
+                console.warn(
+                    '[EVENT API COVER REGISTRATION]',
+                    'Evento:', esito.evento_id,
+                    'Codice:', error.code || 'ERROR'
+                );
+            }
+        }
+    }
     return riepilogo;
 }
 
@@ -66,9 +141,9 @@ async function importaCandidato(db, candidato, sorgente) {
                 UPDATE public.eventi SET categoria=$2
                 WHERE id=$1 AND stato='in_attesa' AND categoria_bloccata = FALSE AND COALESCE(NULLIF(TRIM(categoria),''),'altro')='altro'
             `,[giaImportato.evento_id,categoria]);
-            if (rowCount) return 'categorie_aggiornate';
+            if (rowCount) return {esito:'categorie_aggiornate',evento_id:giaImportato.evento_id};
         }
-        return 'gia_importati';
+        return {esito:'gia_importati',evento_id:giaImportato.evento_id};
     }
     const titolo = titoloEvento(candidato);
     const {rows:eventi} = await db.query(
@@ -91,5 +166,5 @@ async function importaCandidato(db, candidato, sorgente) {
         INSERT INTO public.eventi_sorgenti_esterne (evento_id,sorgente,riferimento_esterno)
         VALUES ($1,$2,$3)
     `,[evento.id,sorgente,riferimento]);
-    return 'inseribili';
+    return {esito:'inseribili',evento_id:evento.id};
 }

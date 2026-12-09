@@ -269,6 +269,18 @@ const startServer = async () => {
       });
     });
     console.log('✅ [INIT] Sistema pienamente operativo.');
+
+    // EVENT EXTRACTION WORKER V3.5.8
+    if (process.env.EVENT_EXTRACTION_WORKER_ENABLED === 'true') {
+      try {
+        const { startEventExtractionWorker } = await import('./workers/event-extraction.worker.js');
+        await startEventExtractionWorker();
+      } catch (error) {
+        console.error('[EVENT EXTRACTION] Avvio worker fallito:', error.message);
+      }
+    } else {
+      console.log('[EVENT EXTRACTION] Worker disabilitato.');
+    }
   } catch (err) {
     console.error('💥 [CRITICAL] Errore durante l\'inizializzazione:', err);
     process.exit(1);

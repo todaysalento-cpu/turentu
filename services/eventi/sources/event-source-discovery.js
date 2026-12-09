@@ -1,4 +1,10 @@
+import {
+    resolveEventSourceNavigation
+} from '../event-source-navigation.service.js';
 import { load } from 'cheerio';
+import { deduplicateApiCandidates } from '../event-api-candidate-recovery.service.js';
+import { createApiCandidateBudget } from '../event-api-candidate-budget.service.js';
+import { validateRenderedHtml } from '../event-rendered-html.service.js';
 import {leggiCartelloneTeatroRoma,teatroRomaCalendario,teatroRomaHost} from './teatro-di-roma-calendar.js';
 import { createEventImageNetwork } from '../event-image-network.service.js';
 
@@ -257,29 +263,233 @@ async function sitemapCandidates(reader, seeds, keywords, maxMaps=3) {
     return [...found].sort((a,b)=>b[1]-a[1]).slice(0,30).map(([url])=>[url,'']);
 }
 
-async function sampleSource(reader, queue, keywords, {maxPages=3, limit=12}={}) {
+// Conservative matching: never merge conflicting locations or sessions.
+const MAX_ORIGIN_PAGES = 12;
+
+function extractionMetadata(previous, event) {
+    const modes = new Set([...(previous?.fonti_estrazione ?? []), ...event.fonti_estrazione]);
+    const fonti_estrazione = ['STATIC_HTML', 'RENDERED_HTML'].filter(mode => modes.has(mode));
+    const pagine_origine = [...new Set([...(previous?.pagine_origine ?? []), ...event.pagine_origine])].slice(0, MAX_ORIGIN_PAGES);
+    return {
+        provenienza: fonti_estrazione.length > 1 ? 'MIXED' : fonti_estrazione[0],
+        fonti_estrazione,
+        pagine_origine
+    };
+}
+
+function mergeSourceEvent(sample, event, navigationUrl, mode) {
+    const origin = new URL(navigationUrl);
+    // Do not duplicate potentially sensitive query parameters in provenance.
+    origin.search = '';
+    event = {...event, fonti_estrazione: [mode], pagine_origine: [origin.href]};
+    Object.assign(event, extractionMetadata(null, event));
+    const title = normalize(event.titolo);
+    const city = normalize(event.comune);
+    const venue = normalize(event.sede);
+    const detail = detailPath.test(new URL(event.url).pathname);
+    const matches = [];
+    for (const [key, previous] of sample) {
+        if (normalize(previous.titolo) !== title || previous.data !== event.data) continue;
+        const pc = normalize(previous.comune);
+        const pv = normalize(previous.sede);
+        if ((city && pc && city !== pc) || (venue && pv && venue !== pv)) continue;
+        if (previous.dataFine && event.dataFine && previous.dataFine !== event.dataFine) continue;
+        const sameDetail = detail && previous.url === event.url;
+        const sameLocation = city && pc === city && venue && pv === venue;
+        const sameObservation = key === JSON.stringify([navigationUrl,event.url,title,event.data,city,venue,event.dataFine ?? null]);
+        if (sameDetail || sameLocation || sameObservation) matches.push([key,previous]);
+    }
+    if (matches.length === 1) {
+        const [key, previous] = matches[0];
+        const merged = {...previous};
+        for (const field of ['comune','sede','immagine','tema','dataFine']) {
+            if (!merged[field] && event[field]) merged[field] = event[field];
+        }
+        if (detail && !detailPath.test(new URL(previous.url).pathname)) merged.url = event.url;
+        merged.strutturato = Boolean(previous.strutturato || event.strutturato);
+        Object.assign(merged, extractionMetadata(previous, event));
+        sample.set(key, merged);
+        return;
+    }
+    const key = JSON.stringify([navigationUrl,event.url,title,event.data,city,venue,event.dataFine ?? null]);
+    if (!sample.has(key)) sample.set(key,{...event});
+    else {
+        const previous = sample.get(key);
+        sample.set(key, {...previous, ...extractionMetadata(previous, event)});
+    }
+}
+
+// Internal candidate collection; never turn unverified API metadata into events.
+function mappingSignature(candidate) {
+    const canonical = value => Array.isArray(value) ? value.map(canonical) :
+        value && typeof value === 'object' ? Object.fromEntries(
+            Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
+    return JSON.stringify(canonical({path: candidate.path,
+        fieldMapping: candidate.fieldMapping ?? null, imageMapping: candidate.imageMapping ?? null}));
+}
+
+function collectApiCandidates(state, inspection, navigation, apiBudget, reservationKey) {
+    if (inspection.apiRecovery?.status !== 'COMPLETED' ||
+        !Array.isArray(inspection.apiCandidates) ||
+        typeof inspection.sourceId !== 'string' ||
+        !/^[1-9][0-9]*$/.test(inspection.sourceId)) return;
+    const hostname = navigation.hostname;
+    const incoming = inspection.apiCandidates.slice(0, 30).filter(candidate =>
+        candidate?.sourceId === inspection.sourceId &&
+        candidate.sourceHostname === hostname && candidate.requiresApproval === true);
+    if (!incoming.length) return;
+    const recovered = deduplicateApiCandidates(incoming, {allowedHosts:[hostname]});
+    if (recovered.status !== 'COMPLETED') return;
+    const keyOf = candidate => JSON.stringify([candidate.sourceId, candidate.sourceHostname, candidate.profileUrl]);
+    const merged = new Map(state.candidates.map(candidate => [keyOf(candidate), candidate]));
+    const priority = candidate => [Number(Boolean(candidate.fieldMapping)),
+        Number(Boolean(candidate.fieldMapping?.fields?.externalId)),
+        candidate.score, candidate.sampleCount, candidate.imageCoverage];
+    function compare(a,b) {
+        const pa = priority(a), pb = priority(b);
+        for (let i=0; i<pa.length; i++) if (pa[i] !== pb[i]) return pa[i]-pb[i];
+        return 0;
+    }
+    const conflicts = new Set((recovered.diagnostics.profileConflicts ?? []).map(item => item.profileUrl));
+    // The authorization layer may already have deduplicated conflicting observations.
+    for (const item of (inspection.apiRecovery.diagnostics?.profileConflicts ?? []).slice(0,30)) {
+        if (typeof item?.profileUrl === 'string') conflicts.add(item.profileUrl);
+    }
+    for (const candidate of recovered.candidates) {
+        const associated = {...candidate, sourceId:inspection.sourceId,
+            sourceHostname:hostname, requiresApproval:true};
+        const key = keyOf(associated);
+        const previous = merged.get(key);
+        const conflict = conflicts.has(candidate.profileUrl) || Boolean(previous &&
+            mappingSignature(previous) !== mappingSignature(associated));
+        if (conflict) state.diagnostics.conflictObservations++;
+        const winner = !previous || compare(associated, previous)>0 ? associated : previous;
+        merged.set(key, {...winner, ...(conflict || previous?.requiresReview ? {requiresReview:true} : {})});
+    }
+    const ranked = [...merged.values()].sort((a,b) => compare(b,a));
+    const selected = [];
+    let bytes = 2;
+    for (const candidate of ranked) {
+        const size = Buffer.byteLength(JSON.stringify(candidate), 'utf8') + (selected.length ? 1 : 0);
+        if (selected.length >= 30 || bytes + size > 65536) {
+            state.diagnostics.sourceBudgetExcluded++;
+            continue;
+        }
+        selected.push(candidate);
+        bytes += size;
+    }
+    const reservation = apiBudget.reserve(reservationKey, selected);
+    if (!reservation.accepted) {
+        state.diagnostics.rejectedUpdates++;
+        // Preserve conflict evidence on retained profiles when the replacement cannot fit.
+        const marked = state.candidates.map(candidate => merged.get(keyOf(candidate))?.requiresReview
+            ? {...candidate, requiresReview:true} : candidate);
+        if (apiBudget.reserve(reservationKey, marked).accepted) state.candidates = marked;
+        else state.diagnostics.conflictMarkingRejected++;
+        return;
+    }
+    state.candidates = selected;
+}
+
+async function sampleSource(
+    reader,
+    queue,
+    keywords,
+    {
+        maxPages = 3,
+        limit = 12,
+        dynamicEnqueue = null,
+        includeApiCandidates = false,
+        apiBudget = createApiCandidateBudget()
+    } = {}
+) {
     const sample = new Map();
-    const byPage = new Map();
     const pages = [];
+    const apiState = {candidates: [], diagnostics: {conflictObservations:0,
+        sourceBudgetExcluded:0, rejectedUpdates:0, conflictMarkingRejected:0, recoveryErrors:0}};
+    const reservationKey = normalizeHost(new URL(queue[0]?.[0] ?? 'https://empty.invalid').hostname);
     const seen = new Set(queue.map(([url]) => url));
     let sitemapAttempted = false;
     for (const [url, title] of queue) {
         try {
-            const html = await reader.readPage(url);
-            const page = new URL(url);
-            const events = samplePage(html, page, title, limit);
-            for (const event of events) {
-                const identity = normalize(event.titolo) + '|' + event.data + '|' + normalize(event.comune || event.sede);
-                const pageIdentity = JSON.stringify([event.url,normalize(event.titolo),event.data]);
-                const key = byPage.get(pageIdentity) ?? identity;
-                byPage.set(pageIdentity,key);
-                const previous = sample.get(key);
-                const completeness = item => Number(Boolean(item.comune)) + Number(Boolean(item.sede));
-                if (!previous || completeness(event) > completeness(previous)) {
-                    sample.set(key,{...event,immagine:event.immagine ?? previous?.immagine ?? null});
-                } else if (!previous.immagine && event.immagine) {
-                    sample.set(key,{...previous,immagine:event.immagine});
+        const navigation = resolveEventSourceNavigation(url);
+
+if (!navigation) {
+    throw new Error('SOURCE_NAVIGATION_INVALID');
+}
+
+const html = await reader.readPage(navigation.httpUrl);
+const page = new URL(navigation.httpUrl);
+            let events = samplePage(html, page, title, limit);
+            let extractionMode = 'STATIC_HTML';
+            const $ = load(html);
+
+            let dinamica = !events.length && Boolean(
+                $('#__next, #__nuxt, #root, [ng-version]').length &&
+                !$('main article, main time').length &&
+                $('script[src]').length
+            );
+
+            let rendering = null;
+
+            if (dynamicEnqueue && !events.length) {
+
+                try {
+
+                    const inspection =
+                        await dynamicEnqueue.inspect({
+                            url: navigation.navigationUrl,
+                            html,
+                            eventCount: events.length
+                        });
+
+                    dinamica =
+                        dinamica || inspection.dynamic === true;
+
+                    if (inspection.dynamic === true) {
+
+                        rendering = {
+                            stato: inspection.status,
+                            punteggio: inspection.score,
+                            motivazioni: inspection.reasons,
+                            job_id: inspection.jobId ?? null
+                        };
+
+                    }
+
+                    if (inspection.dynamic === true && inspection.status === 'COMPLETED') {
+                        if (includeApiCandidates === true) {
+                            try {
+                                collectApiCandidates(apiState, inspection, navigation, apiBudget, reservationKey);
+                            } catch { apiState.diagnostics.recoveryErrors++; }
+                        }
+                        const validation = validateRenderedHtml(inspection.html);
+                        rendering.validazione_html = validation.status;
+                        if (validation.valid) {
+                            try {
+                                const renderedEvents = samplePage(validation.html, page, title, limit);
+                                events = renderedEvents.slice(0, limit);
+                                extractionMode = 'RENDERED_HTML';
+                                rendering.eventi_renderizzati = events.length;
+                            } catch {
+                                rendering.validazione_html = 'RENDERED_EXTRACTION_FAILED';
+                            }
+                        }
+                    }
+
+                } catch {
+
+                    rendering = {
+                        stato: 'AUTO_ENQUEUE_FAILED'
+                    };
+
                 }
+
+            }
+
+
+            for (const event of events) {
+                mergeSourceEvent(sample, event, navigation.navigationUrl, extractionMode);
             }
             if (queue.length < maxPages) {
                 const $ = load(html);
@@ -310,27 +520,69 @@ async function sampleSource(reader, queue, keywords, {maxPages=3, limit=12}={}) 
                     if (!seen.has(candidate[0])) { seen.add(candidate[0]); queue.push(candidate); }
                 }
             }
-            const $ = load(html);
-            const dinamica = !events.length && Boolean(
-                $('#__next, #__nuxt, #root, [ng-version]').length &&
-                !$('main article, main time').length && $('script[src]').length);
-            pages.push({ url, leggibile:true, eventi:events.length, dinamica });
+            pages.push({
+                url,
+                leggibile: true,
+                eventi: events.length,
+                dinamica,
+                ...(rendering ? { rendering } : {})
+            });
+
         } catch {
             pages.push({ url, leggibile: false, errore: "LETTURA_O_ANALISI_FALLITA" });
         }
     }
-    return {sample,pages};
+    return {sample,pages,apiCandidates:apiState.candidates,
+        apiDiagnostics:{...apiState.diagnostics,
+            retainedProfiles:apiState.candidates.length,
+            retainedBytes:Buffer.byteLength(JSON.stringify(apiState.candidates),'utf8'),
+            reviewProfiles:apiState.candidates.filter(candidate => candidate.requiresReview).length}};
 }
 
-export async function estraiEventiFonteWeb(dominio, urls, {network=createEventImageNetwork}={}) {
-    const indirizzi = teatroRomaHost(dominio) ? [...new Set([teatroRomaCalendario,...urls])] : urls;
-    const pages = indirizzi.slice(0,3).map(url => publicUrl(url))
-        .filter(page => page && normalizeHost(page.hostname)===normalizeHost(dominio));
-    const reader = network({domains:new Set(pages.map(page => page.hostname)),maxPageCrawlDelay:8});
-    const {sample,pages:esiti} = await sampleSource(reader,pages.map(page => [page.href,'']),[],{maxPages:20,limit:100});
-    if (!esiti.some(pagina => pagina.leggibile)) throw new Error('FONTE_WEB_NON_LEGGIBILE');
-    return evaluate(sample,esiti,[],100);
+
+export async function estraiEventiFonteWeb(
+    dominio,
+    urls,
+    {network = createEventImageNetwork, dynamicEnqueue = null, includeApiCandidates = false} = {}
+) {
+
+    const indirizzi = teatroRomaHost(dominio)
+        ? [...new Set([teatroRomaCalendario, ...urls])]
+        : urls;
+
+    const pages = indirizzi
+        .slice(0, 3)
+        .map(url => resolveEventSourceNavigation(url))
+        .filter(page =>
+            page &&
+            normalizeHost(page.hostname) === normalizeHost(dominio)
+        );
+
+    const reader = network({
+        domains: new Set(pages.map(page => page.hostname)),
+        maxPageCrawlDelay: 8
+    });
+
+    const {sample, pages: esiti, apiCandidates, apiDiagnostics} = await sampleSource(
+        reader,
+        pages.map(page => [page.navigationUrl, '']),
+        [],
+        {
+            maxPages: 20,
+            limit: 100,
+            dynamicEnqueue,
+            includeApiCandidates
+        }
+    );
+
+    if (!esiti.some(pagina => pagina.leggibile)) {
+        throw new Error('FONTE_WEB_NON_LEGGIBILE');
+    }
+
+    return {...evaluate(sample, esiti, [], 100), ...(includeApiCandidates === true ? {apiCandidates, apiDiagnostics} : {})};
+
 }
+
 
 async function searchBrave(query, key, fetchWeb, offset=0) {
     const searchUrl = new URL('https://api.search.brave.com/res/v1/web/search');
@@ -345,7 +597,7 @@ async function searchBrave(query, key, fetchWeb, offset=0) {
 }
 
 export async function discoverEventSources(query, { db, key, fetchWeb = fetch,
-    network = createEventImageNetwork, budget = {} }) {
+    network = createEventImageNetwork, budget = {}, dynamicEnqueue = null, includeApiCandidates = false }) {
     const keywords = queryTerms(query);
     const queryBase = keywords.join(' ') || query;
     const bounded = (value, fallback, max) => Number.isInteger(value) ? Math.max(1, Math.min(max,value)) : fallback;
@@ -376,8 +628,10 @@ export async function discoverEventSources(query, { db, key, fetchWeb = fetch,
         (_,index) => lists.map(list => list[index])).flat();
     const groups = new Map();
     for (const result of results) {
-        const page = publicUrl(result?.url);
-        if (!page) continue;
+ const navigation = resolveEventSourceNavigation(result?.url);
+if (!navigation) continue;
+
+const page = new URL(navigation.navigationUrl);
         const domain = normalizeHost(page.hostname);
         if (!groups.has(domain)) groups.set(domain,new Map());
         const hits = groups.get(domain);
@@ -414,18 +668,42 @@ export async function discoverEventSources(query, { db, key, fetchWeb = fetch,
     if (daAnalizzare.some(({domain}) => teatroRomaHost(domain))) hosts.add(new URL(teatroRomaCalendario).hostname);
     const reader = network({ domains:hosts, maxPageCrawlDelay:8 });
     const sources = [];
+
+// Shared API candidate budget for the entire discovery run.
+const apiBudget = createApiCandidateBudget();
     const analyze = async ({domain,hits},index) => {
         const queue = hits.map(([url,hit]) => [url,hit.title]);
         if (teatroRomaHost(domain) && !queue.some(([url]) => url===teatroRomaCalendario)) {
             queue.unshift([teatroRomaCalendario,'Calendario Teatro di Roma']);
         }
         const dominio = known.get(domain)?.dominio ?? new URL(queue[0][0]).hostname;
-        const {sample,pages} = index<daAnalizzare.length
-            ? await sampleSource(reader,queue.slice(0,maxPages),keywords,{limit:30,maxPages})
-            : {sample:new Map(),pages:queue.map(([url,titolo])=>({url,titolo,leggibile:null}))};
+
+const {sample, pages, apiCandidates = [], apiDiagnostics = null} =
+    index < daAnalizzare.length
+        ? await sampleSource(
+            reader,
+            queue.slice(0, maxPages),
+            keywords,
+            {
+                limit: 30,
+                maxPages,
+                dynamicEnqueue,
+                includeApiCandidates,
+                apiBudget
+            }
+        )
+        : {
+            sample: new Map(),
+            pages: queue.map(([url, titolo]) => ({
+                url,
+                titolo,
+                leggibile: null
+            }))
+        };
+
         const quality = evaluate(sample,pages,keywords,20);
         return {dominio,censita:known.has(domain),riuso_verificato:Boolean(known.get(domain)?.riuso_verificato),
-            ricorrente:quality.pertinenti>=2, anteprima_salvata:Boolean(known.get(domain)?.pagine_anteprima_eventi?.length), ...quality};
+            ricorrente:quality.pertinenti>=2, anteprima_salvata:Boolean(known.get(domain)?.pagine_anteprima_eventi?.length), ...quality, ...(includeApiCandidates === true ? {apiCandidates, apiDiagnostics} : {})};
     };
     for (let i=0;i<candidates.length;i+=6) {
         sources.push(...await Promise.all(candidates.slice(i,i+6).map((candidate,index)=>analyze(candidate,i+index))));

@@ -1,4 +1,5 @@
 import socialRoutes from './social.routes.js';
+import socialCreativeRoutes from './social-creative.routes.js';
 import eventSourcesRoutes from './event-sources.routes.js';
 import eventImageJobsRoutes from "./event-image-jobs.routes.js";
 import express from 'express';
@@ -52,5 +53,6 @@ router.use('/event-sources', eventSourcesRoutes);
 
 router.use("/event-image-jobs", eventImageJobsRoutes);
 
+router.use('/social/creative', socialCreativeRoutes);
 router.use('/social', socialRoutes);
 export default router;

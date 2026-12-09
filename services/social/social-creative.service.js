@@ -107,7 +107,7 @@ export async function listSocialTemplates(db = pool) {
   return rows;
 }
 
-export async function generateSocialCreative({ eventId, format = 'portrait', templateKey, db = pool } = {}) {
+export async function generateSocialCreative({ eventId, postId = null, format = 'portrait', templateKey, db = pool } = {}) {
   if (!FORMATS[format]) throw new Error('Formato non valido: square, portrait o story');
   const { rows: events } = await db.query(
     `SELECT id,titolo,categoria,descrizione,data_inizio,luogo_nome,citta,immagine_url
@@ -136,6 +136,14 @@ export async function generateSocialCreative({ eventId, format = 'portrait', tem
     [event.id, template.id, format]
   );
   if (existing[0]) {
+    if (postId != null) {
+      await db.query(
+        `UPDATE public.social_creative_assets
+         SET post_id = $2
+         WHERE id = $1 AND post_id IS NULL`,
+        [existing[0].id, postId]
+      );
+    }
     return { ...existing[0], reused: true, preview_path: `/api/admin/social/creative/${existing[0].id}/preview` };
   }
 
@@ -151,10 +159,10 @@ export async function generateSocialCreative({ eventId, format = 'portrait', tem
   try {
     const { rows } = await db.query(
       `INSERT INTO public.social_creative_assets
-        (event_id,template_id,format,width,height,storage_path,image_url,cloudinary_public_id,sha256,mime_type,status,metadata)
-       VALUES ($1,$2,$3,$4,$5,NULL,$6,$7,$8,'image/png','preview',$9::jsonb)
-       RETURNING id,event_id,format,width,height,mime_type,status,created_at,image_url,cloudinary_public_id`,
-      [event.id, template.id, format, width, height, uploaded.secure_url, uploaded.public_id, sha256,
+        (post_id,event_id,template_id,format,width,height,storage_path,image_url,cloudinary_public_id,sha256,mime_type,status,metadata)
+       VALUES ($1,$2,$3,$4,$5,$6,NULL,$7,$8,$9,'image/png','preview',$10::jsonb)
+       RETURNING id,event_id,post_id,format,width,height,mime_type,status,created_at,image_url,cloudinary_public_id`,
+      [postId, event.id, template.id, format, width, height, uploaded.secure_url, uploaded.public_id, sha256,
         JSON.stringify({ template_key: template.template_key, generated_by: 'sharp', storage: 'cloudinary', source_cover_used: false })]
     );
     return { ...rows[0], reused: false, preview_path: `/api/admin/social/creative/${rows[0].id}/preview` };

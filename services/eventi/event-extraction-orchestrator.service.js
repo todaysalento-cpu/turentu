@@ -1,3 +1,4 @@
+import {extractSpecific} from './event-specific-extraction.service.js';
 import { executeApprovedApiProfile } from './event-api-execution.service.js';
 import { adaptApiEvent } from './event-api-event-adapter.service.js';
 import { estraiEventiFonteWeb } from './sources/event-source-discovery.js';
@@ -37,6 +38,17 @@ async function run(db, domain, urls, options) {
         WHERE s.dominio=$1 AND s.ricerca_abilitata IS TRUE AND p.status='approved'
         AND p.config_hash=p.approved_config_hash AND p.config_hash=p.verified_config_hash
         AND p.approved_at IS NOT NULL AND p.verified_at IS NOT NULL ORDER BY p.id LIMIT 11`, [domain]);
+    if (!rows.length && options.useSpecific === true) {
+        try {
+            const specific = await extractSpecific(db,domain,urls);
+            if (specific) return specific;
+        } catch (error) {
+            diagnostics.push({status:'SPECIFIC_FAILED'});
+            if (String(error.message).includes('429')) return empty('RATE_LIMITED',diagnostics);
+            // Do not import generic results after a failed dedicated scan.
+            return {...empty('PARTIAL',diagnostics),specificDiagnostics:{error:'SPECIFIC_FAILED'}};
+        }
+    }
     const groups = [];
     let incomplete = !rows.length || rows.length > 10;
     let rateLimited = false;

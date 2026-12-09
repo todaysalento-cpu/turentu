@@ -43,6 +43,7 @@ export async function runEventExtractionCycle({ db = pool, env = process.env,
         await client.query(`UPDATE public.event_extraction_schedule SET status='running',
             last_started_at=NOW(),total_runs=total_runs+1,updated_at=NOW() WHERE source_id=$1`,[source.id]);
         const result = await extract(db,source.dominio,source.pagine_anteprima_eventi,{
+            useSpecific: true,
             dynamicEnqueue: env.EVENT_DYNAMIC_RENDER_ENABLED==='true' ? createDynamicAutoEnqueue({env}) : null
         });
         const state = result.stato_estrazione ?? result.state ?? result.status;
@@ -53,9 +54,7 @@ export async function runEventExtractionCycle({ db = pool, env = process.env,
         }
         if (state==='BUSY') { await finish('partial',300000,{reason:state}); return; }
         const partial = state==='PARTIAL' || (state && !['COMPLETED','EVENTI_TROVATI'].includes(state)) || result.pagine?.some(p=>p.leggibile===false || (p.dinamica && p.rendering?.stato!=='COMPLETED') || (p.rendering && p.rendering.stato!=='COMPLETED'));
-        if (partial || (result.schede??[]).length>maxEvents) {
-            await finish('partial',interval,{reason:partial?'INCOMPLETE':'EVENT_LIMIT',found:(result.schede??[]).length}); return;
-        }
+        const eventLimitReached = (result.schede??[]).length > maxEvents;
         const candidates = new Map();
         let review=0;
         for (const event of (result.schede??[]).slice(0,maxEvents)) {
@@ -80,9 +79,10 @@ export async function runEventExtractionCycle({ db = pool, env = process.env,
             }
         };
         const summary = apply && candidates.size ? await importer(client,{candidati:[...candidates.values()]},'web-discovery',{applica:true,authorize}) : null;
-        await finish(partial?'partial':'completed',partial?300000:interval,{
-            found:(result.schede??[]).length,eligible:candidates.size,review,imported:summary?.inseriti??0,
-            dryRun:!apply,coverErrors:summary?.copertine_api?.errori??0
+        const partialReason = partial ? 'INCOMPLETE' : eventLimitReached ? 'EVENT_LIMIT' : null;
+        await finish(partialReason?'partial':'completed',partialReason?300000:interval,{
+            reason:partialReason,found:(result.schede??[]).length,eligible:candidates.size,review,imported:summary?.inseriti??0,
+            specificDiagnostics:result.specificDiagnostics??null,dryRun:!apply,coverErrors:summary?.copertine_api?.errori??0
         });
     } catch (error) {
         console.error('[EVENT EXTRACTION]',error.code??'ERROR');

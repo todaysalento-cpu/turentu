@@ -85,7 +85,7 @@ async function readText(value, robots, domains, xml = false) {
 
       headers: {
         'User-Agent': USER_AGENT,
-        'Accept': robots ? 'text/plain' : xml ? 'application/xml, text/xml' : 'text/html',
+        'Accept': robots ? 'text/plain' : xml === 'ics' ? 'text/calendar' : xml === 'json' ? 'application/json' : xml ? 'application/xml, text/xml' : 'text/html',
         'Accept-Encoding': 'identity'
       }
 
@@ -108,7 +108,7 @@ async function readText(value, robots, domains, xml = false) {
 
       const validType = robots
         ? contentType.includes('text/plain')
-        : xml ? /(?:application|text)\/xml(?:;|$)/.test(contentType) : contentType.includes('text/html');
+        : xml === 'ics' ? /^(?:text\/calendar|application\/ics)(?:;|$)/.test(contentType) : xml === 'json' ? /^application\/json(?:;|$)/.test(contentType) : xml ? /(?:application|text)\/xml(?:;|$)/.test(contentType) : contentType.includes('text/html');
 
       if (!validType) {
         res.resume();
@@ -206,7 +206,7 @@ export function createEventImageNetwork({domains=ALLOWED_DOMAINS,maxPageCrawlDel
     url.hash = '';
 
     const key = url.href;
-    const cacheKey = (xml ? "xml:" : "html:") + key;
+    const cacheKey = (String(xml) + ":") + key;
 
     if (pageCache.has(cacheKey)) {
       return pageCache.get(cacheKey);
@@ -251,6 +251,8 @@ export function createEventImageNetwork({domains=ALLOWED_DOMAINS,maxPageCrawlDel
 
   return {
     readPage,
+    readCalendar: value => readPage(value, "ics"),
+    readJson: value => readPage(value, "json"),
     readSitemap: value => readPage(value, true),
     checkImageAccess
   };

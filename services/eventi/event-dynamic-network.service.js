@@ -14,7 +14,7 @@ export function validateDynamicAddresses(addresses) {
     if (!addresses.length || addresses.some(a => !ipaddr.IPv4.isValid(a) || ipaddr.parse(a).range() !== 'unicast')) throw new Error('IP_NOT_ALLOWED');
     return addresses[0];
 }
-export function createDynamicNetwork({ domains, timeout = 25000 } = {}) {
+export function createDynamicNetwork({ domains, timeout = 25000, allowRedirects = true } = {}) {
     const allowed = new Set(domains);
     const deadline = Date.now() + Math.min(timeout, 25000);
     let requests = 0, bytes = 0;

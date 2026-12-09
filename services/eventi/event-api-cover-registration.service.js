@@ -36,7 +36,8 @@ export async function registerApiCoverCandidates(
         eventoId,
         titolo,
         paginaUrl,
-        imageCandidates = []
+        imageCandidates = [],
+        provenance = 'API'
     } = {}
 ) {
     const result = {
@@ -108,7 +109,7 @@ export async function registerApiCoverCandidates(
                 70,
                 'pending',
                 FALSE,
-                'ESTRAZIONE_API'
+                '${provenance === 'SPECIFIC' ? 'ESTRAZIONE_HTML' : 'ESTRAZIONE_API'}'
             FROM public.eventi e
             CROSS JOIN public.event_image_sources s
             WHERE e.id = $1

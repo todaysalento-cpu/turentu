@@ -57,9 +57,10 @@ export async function runEventExtractionCycle({ db = pool, env = process.env,
         const eventLimitReached = (result.schede??[]).length > maxEvents;
         const candidates = new Map();
         let review=0;
+        const reviewItems = [...(result.specificReview??[])].slice(0,100);
         for (const event of (result.schede??[]).slice(0,maxEvents)) {
-            const { candidato } = preparaEventoDiscovery(event);
-            if (!candidato) { review++; continue; }
+            const { candidato, mancanti } = preparaEventoDiscovery(event);
+            if (!candidato) { review++; if(event.specificRef && !mancanti.includes('evento già iniziato')) reviewItems.push({ref:event.specificRef,titolo:event.titolo,url:event.url,comune:event.comune,sede:event.sede,data:event.data,motivo:mancanti.join(', ')}); continue; }
             candidates.set(candidato.ref,{...candidato,esito:'CANDIDATO',
                 imageCandidates:event.imageCandidates,fonte_estrazione:event.fonti_estrazione?.includes('API')?'API':event.fonte_estrazione});
         }
@@ -68,6 +69,12 @@ export async function runEventExtractionCycle({ db = pool, env = process.env,
             WHERE s.id=$1 AND s.dominio=$2 AND s.ricerca_abilitata IS TRUE AND q.enabled IS TRUE`,[source.id,source.dominio])).rowCount;
         if (!authorized) { await finish('error',interval,{reason:'AUTHORIZATION_CHANGED'},true); return; }
         const apply = env.EVENT_EXTRACTION_AUTO_IMPORT_ENABLED==='true';
+        if (env.EVENT_EXTRACTION_REVIEW_PERSIST_ENABLED==='true' && reviewItems.length) {
+            for (const item of reviewItems.slice(0,200)) {
+                if (!item.ref || !item.url) continue;
+                await client.query(`INSERT INTO public.event_extraction_review(source_id,external_ref,payload) SELECT s.id,$2,$3::jsonb FROM public.event_image_sources s JOIN public.event_extraction_schedule q ON q.source_id=s.id WHERE s.id=$1 AND s.ricerca_abilitata AND q.enabled AND s.pagine_anteprima_eventi=$4::text[] ON CONFLICT(source_id,external_ref) DO UPDATE SET payload=EXCLUDED.payload,last_seen_at=NOW()`,[source.id,item.ref,JSON.stringify(item),source.pagine_anteprima_eventi]);
+            }
+        }
         const authorize = async tx => {
             const guard = await tx.query(`SELECT s.id FROM public.event_image_sources s JOIN public.event_extraction_schedule q ON q.source_id=s.id WHERE s.id=$1 AND s.dominio=$2 AND s.ricerca_abilitata AND q.enabled AND s.pagine_anteprima_eventi=$3::text[] FOR SHARE OF s,q`,[source.id,source.dominio,source.pagine_anteprima_eventi]);
             if (!guard.rowCount) throw Error('AUTHORIZATION_CHANGED');

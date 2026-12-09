@@ -94,11 +94,67 @@ function calendarioSingolo(ics) {
     return data && (!fine || pianificazione(fine.split(':')[1])?.giorno===data.giorno) ? data : null;
 }
 
+export function datiAgendaTacco(agenda) {
+    const dati = new Map();
+    const clean = v => (v ?? '').replace(/\s+/gu,' ').trim();
+    for (const el of agenda('.featured-center, .regular-center').toArray()) {
+        const box = agenda(el), link = box.find('.titolo h2 a').first();
+        const href = link.attr('href');
+        if (!href || !URL.canParse(href, AGENDA)) continue;
+        const url = new URL(href, AGENDA);
+        const id = url.pathname.match(/^\/puglia\/eventi\/(\d+)\.html$/)?.[1];
+        if (!id || url.origin !== new URL(AGENDA).origin) continue;
+        const luogo = box.find('.evento-data').first();
+        const sede = clean(luogo.find('a').first().text()) || null;
+        const comuneNode = luogo.clone(); comuneNode.find('a, span').remove();
+        const comune = clean(comuneNode.text()) || null;
+        const periodo = clean(box.find('.testa').first().text());
+        const m = periodo.match(/^(?:lunedì|martedì|mercoledì|giovedì|venerdì|sabato|domenica)\s+(\d{1,2})\s+(\p{L}+)\s+(\d{4})$/iu);
+        const mesi = ['gennaio','febbraio','marzo','aprile','maggio','giugno','luglio','agosto','settembre','ottobre','novembre','dicembre'];
+        const mese = m ? mesi.indexOf(m[2].toLowerCase())+1 : 0;
+        const giorno = mese ? giornoValido(m[3],String(mese).padStart(2,'0'),m[1].padStart(2,'0')) : null;
+        const categoria = box.find('.tdb-attributi img[alt]').toArray().map(e=>categorie.get(clean(agenda(e).attr('alt')).toLowerCase())).find(Boolean) || 'altro';
+        const src = box.find('.evento-img img').first().attr('src');
+        let immagine = null;
+        if (src && URL.canParse(src,AGENDA)) { const u=new URL(src,AGENDA); if(u.origin===new URL(AGENDA).origin && !u.username && !u.password && u.pathname.startsWith('/img_eventi/')) immagine=u.href; }
+        const item = {titolo:clean(link.text()),comune,sede,periodo,giorno,categoria,immagine};
+        if (!dati.has(id)) dati.set(id,item);
+    }
+    return dati;
+}
+
+// Only explicit schedules, never expand a generic date interval.
+export function sessioniEspliciteTacco($, evento) {
+ const start=pianificazione(evento?.startDate), end=pianificazione(evento?.endDate);
+ if(!start || !end || start.giorno>=end.giorno) return [];
+ const desc=$('.evento_descrizione').first().text().replace(/\s+/gu,' ').trim();
+ const mesi=['gennaio','febbraio','marzo','aprile','maggio','giugno','luglio','agosto','settembre','ottobre','novembre','dicembre'];
+ const result=new Map();
+ function add(day,month,year,ora){
+  const giorno=giornoValido(String(year),String(month).padStart(2,'0'),String(day).padStart(2,'0'));
+  if(giorno && giorno>=start.giorno && giorno<=end.giorno && ora) result.set(giorno+'T'+ora,{giorno,ora});
+ }
+ // Explicit theatre schedule headed Quando, terminated by Dove.
+ const quando=desc.match(/\bQuando:\s*([^]*?)\bDove:/iu)?.[1];
+ const ora=oraRiepilogo($);
+ if(quando && ora && categoriaScheda($,evento)==='teatro') {
+  const dates=[...quando.matchAll(/\b(\d{1,2})\s+(\p{L}+)\s+(\d{4})\b/gu)];
+  if(dates.length>=2) for(const m of dates) add(m[1],mesi.indexOf(m[2].toLowerCase())+1,m[3],ora);
+ }
+ // Explicit cinema projection dates and times, not opening hours.
+ if(categoriaScheda($,evento)==='cinema' && start.giorno.slice(0,4)===end.giorno.slice(0,4)) {
+  const m=desc.match(/\bProiezioni:\s*(\d{1,2}(?:\s*(?:,|e)\s*\d{1,2})*)\s+(\p{L}+)\s+alle\s+((?:[01]?\d|2[0-3])[:.][0-5]\d(?:\s*(?:,|e)\s*(?:alle\s+)?(?:[01]?\d|2[0-3])[:.][0-5]\d)*)\s*\./iu);
+  if(m) for(const day of m[1].match(/\d+/g)) for(const time of m[3].match(/\d{1,2}[:.]\d{2}/g)) add(day,mesi.indexOf(m[2].toLowerCase())+1,start.giorno.slice(0,4),time.replace('.',':').padStart(5,'0'));
+ }
+ return [...result.values()];
+}
+
 export async function anteprimaTaccoDiBacco({limite=25, offset=0, adesso=new Date(), fetchFonte=fetch}={}) {
     if (!Number.isInteger(limite) || limite<1 || limite>100) throw new Error('LIMITE_TACCO_DI_BACCO_NON_VALIDO');
 
    if (!Number.isSafeInteger(offset) || offset<0) throw new Error('OFFSET_TACCO_DI_BACCO_NON_VALIDO');const oggi = giornoItaliano(adesso);
     const agenda = load(await leggiFonte(AGENDA, fetchFonte));
+    const datiAgenda = datiAgendaTacco(agenda);
     const schede = new Map();
     for (const link of agenda('a[href]').toArray()) {
         const href = agenda(link).attr('href');
@@ -112,11 +168,12 @@ export async function anteprimaTaccoDiBacco({limite=25, offset=0, adesso=new Dat
    const offsetEffettivo = offset % elencoSchede.length;
    const batch = elencoSchede.slice(offsetEffettivo, offsetEffettivo + limite);
    const prossimoOffset = offsetEffettivo + batch.length >= elencoSchede.length ? 0 : offsetEffettivo + batch.length;
-   const statistiche = {schede_rilevate:schede.size, schede_lette:0, schede_non_leggibili:0, senza_data_singola:0};
+   const statistiche = {schede_rilevate:schede.size, schede_agenda:datiAgenda.size, schede_lette:0, schede_non_leggibili:0, senza_data_singola:0};
     const candidati = [];
     const schedeDaVerificare = [];
     for (const [id,url] of batch) {
         try {
+            const base = datiAgenda.get(id) ?? {};
             const $ = load(await leggiFonte(url, fetchFonte));
             const eventi = $('script[type="application/ld+json"]').toArray().flatMap(script=>{
                 try { return eventiStrutturati(JSON.parse($(script).text())); }
@@ -137,27 +194,31 @@ export async function anteprimaTaccoDiBacco({limite=25, offset=0, adesso=new Dat
                 sessione = calendarioSingolo(await leggiFonte(ics,fetchFonte));
             }
             statistiche.schede_lette++;
-            const titolo = typeof evento?.name==='string' ? testoScheda(evento.name) : $('h1').first().text().trim();
-            if (!sessione) {
+            const titolo = (typeof evento?.name==='string' ? testoScheda(evento.name) : $('h1').first().text().trim()) || base.titolo;
+            if (!sessione && !eventi.length && base.giorno) sessione = {giorno:base.giorno,ora:null};
+            const sessioni = sessione ? [sessione] : sessioniEspliciteTacco($,evento);
+            if (!sessioni.length) {
                 statistiche.senza_data_singola++;
-                if (titolo) schedeDaVerificare.push({ref:'evento:'+id, titolo, url});
+                if (titolo) schedeDaVerificare.push({ref:'evento:'+id, titolo, url, comune:base.comune??null, sede:base.sede??null, periodo:base.periodo??null, immagine:base.immagine??null, motivo:'SESSIONI_NON_DETERMINATE'});
                 continue;
             }
+            for (const sessione of sessioni) {
             if (!titolo || sessione.giorno<oggi) continue;
             const indirizzo = evento?.location?.address;
-            const comune = typeof indirizzo?.addressLocality==='string' ? indirizzo.addressLocality.trim() || null : null;
-            const sede = typeof evento?.location?.name==='string' ? evento.location.name.trim() || null : null;
+            const comune = (typeof indirizzo?.addressLocality==='string' ? indirizzo.addressLocality.trim() : null) || base.comune || null;
+            const sede = (typeof evento?.location?.name==='string' ? evento.location.name.trim() : null) || base.sede || null;
             const ora = sessione.ora ?? oraRiepilogo($);
             const dati = daVerificare({comune, sede, ora});
             candidati.push({
-                ref:'evento:'+id+':'+sessione.giorno, titolo, url, ...sessione, ora, comune, sede, categoria:categoriaScheda($,evento),
+                ref:'evento:'+id+':'+sessione.giorno+(ora?':'+ora:''), titolo, url, ...sessione, ora, comune, sede, categoria:categoriaScheda($,evento)==='altro' ? (base.categoria !== 'altro' && base.categoria ? base.categoria : /\b(?:concerto|concerti|recital)\b/iu.test(titolo) ? 'musica' : 'altro') : categoriaScheda($,evento), immagine:base.immagine ?? null,
                 esito:dati.length ? 'DA_VERIFICARE' : 'CANDIDATO',
                 dati_da_verificare:dati
             });
+            }
         } catch {
             statistiche.schede_non_leggibili++;
         }
     }
     if (!statistiche.schede_lette) throw new Error('SCHEDE_TACCO_DI_BACCO_NON_LEGGIBILI');
-    return riepilogaAnteprima(SORGENTE,candidati,limite,{...statistiche, offset:offsetEffettivo, prossimo_offset:prossimoOffset, batch_size:batch.length, batch_completato:prossimoOffset===0 && statistiche.schede_non_leggibili===0, schede_da_verificare:schedeDaVerificare});
+    return riepilogaAnteprima(SORGENTE,candidati,Math.max(limite,Math.min(1000,candidati.length)),{...statistiche, offset:offsetEffettivo, prossimo_offset:prossimoOffset, batch_size:batch.length, batch_completato:prossimoOffset===0 && statistiche.schede_non_leggibili===0, schede_da_verificare:schedeDaVerificare});
 }

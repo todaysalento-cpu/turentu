@@ -77,7 +77,7 @@ export async function importaEventiFonte(db, anteprima, sorgente, {applica=false
 
             if (
                 !candidato ||
-                candidato.fonte_estrazione !== 'API' ||
+                !['API','SPECIFIC'].includes(candidato.fonte_estrazione) ||
                 !Array.isArray(candidato.imageCandidates) ||
                 !candidato.imageCandidates.length
             ) continue;
@@ -88,6 +88,7 @@ export async function importaEventiFonte(db, anteprima, sorgente, {applica=false
                         eventoId: esito.evento_id,
                         titolo: candidato.titolo,
                         paginaUrl: candidato.url,
+                        provenance: candidato.fonte_estrazione,
                         imageCandidates:
                             candidato.imageCandidates
                     });

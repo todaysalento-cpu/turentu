@@ -301,3 +301,6 @@ import {
 startEventCoverQualityWorker();
 import { startSocialPublisherWorker } from './workers/social-publisher.worker.js';
 startSocialPublisherWorker();
+
+import { startSocialContentWorker } from './workers/social-content.worker.js';
+startSocialContentWorker();

@@ -65,6 +65,7 @@ import gmailTestRouter from './routes/gmail-test.routes.js';
 // ======================= CONDUCENTI (MODULO AUTONOMO) =======================
 import { pool } from './db/db.js';
 import { authMiddleware } from './middleware/auth.js';
+import { creaRouterToday } from './routes/today/index.js';
 import { creaRouterConducenti } from './routes/conducenti.routes.js';
 
 // ======================= SERVICES + WORKERS =======================
@@ -149,6 +150,7 @@ app.use('/api/documenti', documentiVeicoloRouter);
 app.use('/api/flows', flowsRouter);
 app.use('/api/wallet', walletRouter);
 app.use('/api/eventi', eventiRouter);
+if (process.env.TODAY_ENABLED === 'true') app.use('/api/today', creaRouterToday({ pool, authenticate: authMiddleware }));
 
 app.get('/', (_, res) => res.json({ status: 'OK', service: 'TURENTU API' }));
 app.get('/api/config/version', (req, res) => { const raw = Number(process.env.ANDROID_MIN_VERSION_CODE ?? 14); const minVersionCode = Number.isSafeInteger(raw) && raw >= 14 ? raw : 14; res.set('Cache-Control', 'no-store'); res.json({ minVersion: "1.0.0", android: { minVersionCode, storeUrl: 'https://play.google.com/store/apps/details?id=com.turentu.app' } }); });

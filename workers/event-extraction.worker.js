@@ -17,6 +17,7 @@ export async function runEventExtractionCycle({ db = pool, env = process.env,
     if (env.EVENT_EXTRACTION_WORKER_ENABLED !== 'true' || running) return;
     running = true;
     let client, locked = false, releaseError, source;
+    const progressive = env.EVENT_EXTRACTION_PROGRESSIVE_ENABLED === 'true';
     const interval = bounded(env.EVENT_EXTRACTION_SOURCE_INTERVAL_MS,21600000,300000,604800000);
     const maxEvents = bounded(env.EVENT_EXTRACTION_MAX_EVENTS,100,1,100);
     async function finish(status, delay, result, failed = false) {
@@ -42,7 +43,11 @@ export async function runEventExtractionCycle({ db = pool, env = process.env,
         if (!source) return;
         await client.query(`UPDATE public.event_extraction_schedule SET status='running',
             last_started_at=NOW(),total_runs=total_runs+1,updated_at=NOW() WHERE source_id=$1`,[source.id]);
-        const result = await extract(db,source.dominio,source.pagine_anteprima_eventi,{
+        let saved = progressive ? (await client.query('SELECT * FROM public.event_extraction_queue WHERE source_id=$1',[source.id])).rows[0] : null;
+        if (saved && (saved.domain !== source.dominio || JSON.stringify(saved.pages) !== JSON.stringify(source.pagine_anteprima_eventi))) {
+            await client.query('DELETE FROM public.event_extraction_queue WHERE source_id=$1',[source.id]); saved=null;
+        }
+        const result = saved?.payload ?? await extract(db,source.dominio,source.pagine_anteprima_eventi,{
             useSpecific: true,
             dynamicEnqueue: env.EVENT_DYNAMIC_RENDER_ENABLED==='true' ? createDynamicAutoEnqueue({env}) : null
         });
@@ -54,11 +59,14 @@ export async function runEventExtractionCycle({ db = pool, env = process.env,
         }
         if (state==='BUSY') { await finish('partial',300000,{reason:state}); return; }
         const partial = state==='PARTIAL' || (state && !['COMPLETED','EVENTI_TROVATI'].includes(state)) || result.pagine?.some(p=>p.leggibile===false || (p.dinamica && p.rendering?.stato!=='COMPLETED') || (p.rendering && p.rendering.stato!=='COMPLETED'));
-        const eventLimitReached = (result.schede??[]).length > maxEvents;
+        const all = result.schede??[];
+        const offset = saved?.cursor_pos ?? 0;
+        const end = Math.min(offset+maxEvents,all.length);
+        const eventLimitReached = all.length > end;
         const candidates = new Map();
         let review=0;
         const reviewItems = [...(result.specificReview??[])].slice(0,100);
-        for (const event of (result.schede??[]).slice(0,maxEvents)) {
+        for (const event of all.slice(offset,end)) {
             const { candidato, mancanti } = preparaEventoDiscovery(event);
             if (!candidato) { review++; if(event.specificRef && !mancanti.includes('evento già iniziato')) reviewItems.push({ref:event.specificRef,titolo:event.titolo,url:event.url,comune:event.comune,sede:event.sede,data:event.data,motivo:mancanti.join(', ')}); continue; }
             candidates.set(candidato.ref,{...candidato,esito:'CANDIDATO',
@@ -68,6 +76,10 @@ export async function runEventExtractionCycle({ db = pool, env = process.env,
             JOIN public.event_extraction_schedule q ON q.source_id=s.id
             WHERE s.id=$1 AND s.dominio=$2 AND s.ricerca_abilitata IS TRUE AND q.enabled IS TRUE`,[source.id,source.dominio])).rowCount;
         if (!authorized) { await finish('error',interval,{reason:'AUTHORIZATION_CHANGED'},true); return; }
+        if (progressive && !saved && eventLimitReached) {
+            const inserted=await client.query(`INSERT INTO public.event_extraction_queue(source_id,domain,pages,payload) SELECT s.id,s.dominio,s.pagine_anteprima_eventi,$4::jsonb FROM public.event_image_sources s JOIN public.event_extraction_schedule q ON q.source_id=s.id WHERE s.id=$1 AND s.dominio=$2 AND s.pagine_anteprima_eventi=$3::text[] AND s.ricerca_abilitata AND q.enabled`,[source.id,source.dominio,source.pagine_anteprima_eventi,JSON.stringify({...result,schede:all})]);
+            if (!inserted.rowCount) throw Error('AUTHORIZATION_CHANGED');
+        }
         const apply = env.EVENT_EXTRACTION_AUTO_IMPORT_ENABLED==='true';
         if (env.EVENT_EXTRACTION_REVIEW_PERSIST_ENABLED==='true' && reviewItems.length) {
             for (const item of reviewItems.slice(0,200)) {
@@ -86,11 +98,18 @@ export async function runEventExtractionCycle({ db = pool, env = process.env,
             }
         };
         const summary = apply && candidates.size ? await importer(client,{candidati:[...candidates.values()]},'web-discovery',{applica:true,authorize}) : null;
-        const partialReason = partial ? 'INCOMPLETE' : eventLimitReached ? 'EVENT_LIMIT' : null;
+        const partialReason = eventLimitReached ? (progressive?'QUEUE_PENDING':'EVENT_LIMIT') : partial ? 'INCOMPLETE' : null;
+        if (progressive) await client.query('BEGIN');
+        try {
+        if (progressive && eventLimitReached) await client.query('UPDATE public.event_extraction_queue SET cursor_pos=$2 WHERE source_id=$1',[source.id,end]);
+        else if (progressive && saved) await client.query('DELETE FROM public.event_extraction_queue WHERE source_id=$1',[source.id]);
         await finish(partialReason?'partial':'completed',partialReason?300000:interval,{
             reason:partialReason,found:(result.schede??[]).length,eligible:candidates.size,review,imported:summary?.inseriti??0,
+            progress:progressive?{processed:end,total:all.length,remaining:all.length-end}:undefined,
             specificDiagnostics:result.specificDiagnostics??null,dryRun:!apply,coverErrors:summary?.copertine_api?.errori??0
         });
+        if (progressive) await client.query('COMMIT');
+        } catch(e) { if (progressive) await client.query('ROLLBACK'); throw e; }
     } catch (error) {
         console.error('[EVENT EXTRACTION]',error.code??'ERROR');
         if (client && locked && source) {

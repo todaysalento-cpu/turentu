@@ -20,7 +20,7 @@ export async function extractSpecific(db,domain,urls,{network=createEventImageNe
   if(Number.isSafeInteger(next) && next>=0) offset=next;
  }
 if(!urls?.some(u=>{try {const x=new URL(u),y=new URL(seed);return x.origin===y.origin&&x.pathname===y.pathname&&x.search===y.search;}catch{return false;}}))return null;
- const authorized=async()=> (await db.query('SELECT id FROM public.event_image_sources WHERE dominio=$1 AND ricerca_abilitata IS TRUE AND pagine_anteprima_eventi=$2::text[]',[domain,urls])).rows.length>0;
+ const authorized=async()=> (await db.query('SELECT id FROM public.event_image_sources WHERE dominio=$1 AND estrazione_eventi_abilitata IS TRUE AND pagine_anteprima_eventi=$2::text[]',[domain,urls])).rows.length>0;
  if(!await authorized())return {schede:[],pagine:[],stato_estrazione:'NOT_AUTHORIZED'};
  const reader=network({domains:new Set([domain]),maxPageCrawlDelay:8});
  let requests=0,bytes=0;const deadline=Date.now()+120000;

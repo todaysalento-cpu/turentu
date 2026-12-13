@@ -800,7 +800,7 @@ function authorizedDatabaseResponse() {
 
    dominio: HOST,
 
-   ricerca_abilitata: true
+   permission_enabled: true
 
   }]
 

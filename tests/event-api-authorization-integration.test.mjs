@@ -296,7 +296,7 @@ test(
                                 public.event_image_sources (
                                     nome,
                                     dominio,
-                                    ricerca_abilitata,
+                                    discovery_abilitata,
                                     download_abilitato
                                 )
                             VALUES ($1,$2,false,false)
@@ -328,7 +328,7 @@ test(
 
                     await db.query(`
                         UPDATE public.event_image_sources
-                        SET ricerca_abilitata = true
+                        SET discovery_abilitata = true
                         WHERE id = $1
                     `, [sourceId]);
 
@@ -483,7 +483,7 @@ test(
 
                     await db.query(`
                         UPDATE public.event_image_sources
-                        SET ricerca_abilitata = false
+                        SET discovery_abilitata = false
                         WHERE id = $1
                     `, [sourceId]);
 
@@ -512,7 +512,7 @@ test(
 
                     await db.query(`
                         UPDATE public.event_image_sources
-                        SET ricerca_abilitata = true
+                        SET discovery_abilitata = true
                         WHERE id = $1
                     `, [sourceId]);
 
@@ -573,7 +573,7 @@ test(
 
                             const updated = await db.query(`
                                 UPDATE public.event_image_sources
-                                SET ricerca_abilitata = false
+                                SET discovery_abilitata = false
                                 WHERE id = $1
                             `, [sourceId]);
 
@@ -621,13 +621,13 @@ test(
 
                         const { rows: [source] } =
                             await db.query(`
-                                SELECT ricerca_abilitata
+                                SELECT discovery_abilitata
                                 FROM public.event_image_sources
                                 WHERE id = $1
                             `, [sourceId]);
 
                         assert.equal(
-                            source.ricerca_abilitata,
+                            source.discovery_abilitata,
                             false
                         );
 
@@ -648,7 +648,7 @@ test(
 
                         await db.query(`
                             UPDATE public.event_image_sources
-                            SET ricerca_abilitata = true
+                            SET discovery_abilitata = true
                             WHERE id = $1
                         `, [sourceId]);
 
@@ -697,7 +697,7 @@ assert.equal(authorized.jobId, pending.jobId);
                             assert.deepEqual(job.apiCandidates, []);
                             const updated = await db.query(`
                                 UPDATE public.event_image_sources
-                                SET ricerca_abilitata = false WHERE id = $1
+                                SET discovery_abilitata = false WHERE id = $1
                             `, [sourceId]);
                             assert.equal(updated.rowCount, 1);
                             return job;
@@ -719,7 +719,7 @@ assert.equal(authorized.jobId, pending.jobId);
                     assert.equal(result.apiRecovery, undefined);
                     assert.equal((await queue.get(pending.jobId)).html, htmlOnly);
                 } finally {
-                    await db.query(`UPDATE public.event_image_sources SET ricerca_abilitata = true WHERE id = $1`, [sourceId]);
+                    await db.query(`UPDATE public.event_image_sources SET discovery_abilitata = true WHERE id = $1`, [sourceId]);
                 }
                 const restored = await auto.inspect({ url: htmlPage, html: HTML, eventCount: 0 });
                 assert.equal(restored.status, 'COMPLETED');

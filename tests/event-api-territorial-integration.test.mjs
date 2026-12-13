@@ -369,7 +369,7 @@ test(
                                 public.event_image_sources (
                                     nome,
                                     dominio,
-                                    ricerca_abilitata,
+                                    discovery_abilitata,
                                     download_abilitato
                                 )
                             VALUES ($1,$2,true,false)
@@ -829,7 +829,7 @@ test(
 
                     await db.query(`
                         UPDATE public.event_image_sources
-                        SET ricerca_abilitata = false
+                        SET discovery_abilitata = false
                         WHERE id = $1
                     `, [sourceId]);
 
@@ -868,7 +868,7 @@ test(
 
                         await db.query(`
                             UPDATE public.event_image_sources
-                            SET ricerca_abilitata = true
+                            SET discovery_abilitata = true
                             WHERE id = $1
                         `, [sourceId]);
 

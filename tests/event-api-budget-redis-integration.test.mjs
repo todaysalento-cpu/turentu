@@ -489,7 +489,7 @@ test(
                                     public.event_image_sources (
                                         nome,
                                         dominio,
-                                        ricerca_abilitata,
+                                                           discovery_abilitata,
                                         download_abilitato
                                     )
                                 VALUES ($1,$2,true,false)

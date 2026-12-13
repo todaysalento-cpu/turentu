@@ -37,7 +37,8 @@ function source(overrides = {}) {
  return {
   id: '42',
   dominio: HOST,
-  ricerca_abilitata: true,
+  discovery_abilitata: true,
+  permission_enabled: true,
   ...overrides
  };
 }
@@ -110,7 +111,10 @@ test('rejects unregistered source', async () => {
 
 test('rejects disabled source', async () => {
  const result = await setup({
-  rows: [source({ ricerca_abilitata: false })]
+  rows: [source({
+ discovery_abilitata: false,
+ permission_enabled: false
+})]
  }).recover();
 
  assert.equal(result.status, 'SOURCE_DISABLED');

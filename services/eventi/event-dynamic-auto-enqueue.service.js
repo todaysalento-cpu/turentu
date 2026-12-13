@@ -70,9 +70,9 @@ export function createDynamicAutoEnqueue({
   createDynamicSourceAuthorization({
    db: authorizationDb,
    allowedHosts,
-   timeoutMs: 2000
+   timeoutMs: 2000,
+   permission: 'discovery_abilitata'
   });
-
  function result(status, extra = {}) {
 
   return {

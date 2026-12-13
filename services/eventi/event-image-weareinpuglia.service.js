@@ -48,7 +48,10 @@ export function selezionaImmagineRegionale(raw) {
   return null;
 }
 
-export async function anteprimaImmaginiRegionali(db, {eventId=null}={}) {
+export async function anteprimaImmaginiRegionali(
+  db,
+  { eventId = null } = {}
+) {
   const { rows } = await db.query(`
     SELECT
       e.id AS evento_id,
@@ -76,7 +79,8 @@ export async function anteprimaImmaginiRegionali(db, {eventId=null}={}) {
         WHERE trim(p.valore) =
           split_part(s.riferimento_esterno, ':', 2)
       )
-    WHERE s.sorgente = 'weareinpuglia' AND ($1::bigint IS NULL OR e.id=$1)
+    WHERE s.sorgente = 'weareinpuglia'
+      AND ($1::bigint IS NULL OR e.id = $1)
     ORDER BY e.id
   `, [eventId]);
 
@@ -173,16 +177,29 @@ export async function registraImmaginiRegionali(db, opzioni) {
     return { registrate: 0, esiti };
   }
 
+  // Censisce la fonte senza assegnarle autorizzazioni.
+  // Una fonte già esistente non viene modificata.
   await db.query(`
     INSERT INTO public.event_image_sources (
       nome,
       dominio,
-      ricerca_abilitata,
+      discovery_abilitata,
+      estrazione_eventi_abilitata,
+      estrazione_immagini_abilitata,
       download_abilitato,
       pubblicazione_automatica,
       condizioni_utilizzo
     )
-    VALUES ($1, $2, FALSE, FALSE, FALSE, $3)
+    VALUES (
+      $1,
+      $2,
+      FALSE,
+      FALSE,
+      FALSE,
+      FALSE,
+      FALSE,
+      $3
+    )
     ON CONFLICT (dominio) DO NOTHING
   `, [
     REGIONAL_IMAGE_SOURCE,
@@ -190,11 +207,26 @@ export async function registraImmaginiRegionali(db, opzioni) {
     'Immagini regionali: diritti di riutilizzo da verificare'
   ]);
 
+  // La registrazione è consentita soltanto se la fonte
+  // è stata esplicitamente autorizzata per le immagini.
   const source = await db.query(`
     SELECT id
     FROM public.event_image_sources
     WHERE dominio = $1
+      AND estrazione_immagini_abilitata IS TRUE
+    LIMIT 1
   `, [REGIONAL_IMAGE_DOMAIN]);
+
+  if (!source.rows.length) {
+    for (const e of pronti) {
+      e.stato = 'FONTE_NON_AUTORIZZATA';
+    }
+
+    return {
+      registrate: 0,
+      esiti
+    };
+  }
 
   const sourceId = source.rows[0].id;
 
@@ -213,13 +245,23 @@ export async function registraImmaginiRegionali(db, opzioni) {
         note
       )
       SELECT
-        ev.id, $2, $3, $4, 100,
-        'pending', FALSE, $5
+        ev.id,
+        src.id,
+        $3,
+        $4,
+        100,
+        'pending',
+        FALSE,
+        $5
       FROM public.eventi ev
+      JOIN public.event_image_sources src
+        ON src.id = $2
+        AND src.estrazione_immagini_abilitata IS TRUE
       WHERE ev.id = $1
         AND NULLIF(TRIM(ev.immagine_url), '') IS NULL
       ON CONFLICT (
-        evento_id, immagine_originale_url
+        evento_id,
+        immagine_originale_url
       ) DO NOTHING
       RETURNING id
     `, [
@@ -233,5 +275,8 @@ export async function registraImmaginiRegionali(db, opzioni) {
     registrate += result.rowCount;
   }
 
-  return { registrate, esiti };
+  return {
+    registrate,
+    esiti
+  };
 }

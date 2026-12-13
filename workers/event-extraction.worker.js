@@ -38,7 +38,7 @@ export async function runEventExtractionCycle({ db = pool, env = process.env,
             next_run_at=NOW(),updated_at=NOW() WHERE status='running'`);
         source = (await client.query(`SELECT s.id,s.dominio,s.pagine_anteprima_eventi,q.consecutive_failures
             FROM public.event_extraction_schedule q JOIN public.event_image_sources s ON s.id=q.source_id
-            WHERE q.enabled IS TRUE AND s.ricerca_abilitata IS TRUE AND q.next_run_at<=NOW()
+            WHERE q.enabled IS TRUE AND s.estrazione_eventi_abilitata IS TRUE AND q.next_run_at<=NOW()
             AND cardinality(s.pagine_anteprima_eventi)>0 ORDER BY q.next_run_at,s.id LIMIT 1`)).rows[0];
         if (!source) return;
         await client.query(`UPDATE public.event_extraction_schedule SET status='running',
@@ -52,7 +52,9 @@ export async function runEventExtractionCycle({ db = pool, env = process.env,
             dynamicEnqueue: env.EVENT_DYNAMIC_RENDER_ENABLED==='true' ? createDynamicAutoEnqueue({env}) : null
         });
         const state = result.stato_estrazione ?? result.state ?? result.status;
-        if (state !== 'NOT_AUTHORIZED') await registerDiscoveredApiProfiles(db,source.dominio,result.apiCandidates);
+        if (state !== 'NOT_AUTHORIZED') await registerDiscoveredApiProfiles(db, source.dominio, result.apiCandidates, {
+  permission: 'estrazione_eventi_abilitata'
+});
         if (state==='NOT_AUTHORIZED') { await finish('error',interval,{reason:state},true); return; }
         if (state==='RATE_LIMITED' || result.apiExecution?.some(x=>x.status==='RATE_LIMITED')) {
             await finish('rate_limited',interval,{reason:'RATE_LIMITED'}); return;
@@ -74,21 +76,21 @@ export async function runEventExtractionCycle({ db = pool, env = process.env,
         }
         const authorized = (await client.query(`SELECT 1 FROM public.event_image_sources s
             JOIN public.event_extraction_schedule q ON q.source_id=s.id
-            WHERE s.id=$1 AND s.dominio=$2 AND s.ricerca_abilitata IS TRUE AND q.enabled IS TRUE`,[source.id,source.dominio])).rowCount;
+            WHERE s.id=$1 AND s.dominio=$2 AND s.estrazione_eventi_abilitata IS TRUE AND q.enabled IS TRUE`,[source.id,source.dominio])).rowCount;
         if (!authorized) { await finish('error',interval,{reason:'AUTHORIZATION_CHANGED'},true); return; }
         if (progressive && !saved && eventLimitReached) {
-            const inserted=await client.query(`INSERT INTO public.event_extraction_queue(source_id,domain,pages,payload) SELECT s.id,s.dominio,s.pagine_anteprima_eventi,$4::jsonb FROM public.event_image_sources s JOIN public.event_extraction_schedule q ON q.source_id=s.id WHERE s.id=$1 AND s.dominio=$2 AND s.pagine_anteprima_eventi=$3::text[] AND s.ricerca_abilitata AND q.enabled`,[source.id,source.dominio,source.pagine_anteprima_eventi,JSON.stringify({...result,schede:all})]);
+            const inserted=await client.query(`INSERT INTO public.event_extraction_queue(source_id,domain,pages,payload) SELECT s.id,s.dominio,s.pagine_anteprima_eventi,$4::jsonb FROM public.event_image_sources s JOIN public.event_extraction_schedule q ON q.source_id=s.id WHERE s.id=$1 AND s.dominio=$2 AND s.pagine_anteprima_eventi=$3::text[] AND s.estrazione_eventi_abilitata IS TRUE AND q.enabled`,[source.id,source.dominio,source.pagine_anteprima_eventi,JSON.stringify({...result,schede:all})]);
             if (!inserted.rowCount) throw Error('AUTHORIZATION_CHANGED');
         }
         const apply = env.EVENT_EXTRACTION_AUTO_IMPORT_ENABLED==='true';
         if (env.EVENT_EXTRACTION_REVIEW_PERSIST_ENABLED==='true' && reviewItems.length) {
             for (const item of reviewItems.slice(0,200)) {
                 if (!item.ref || !item.url) continue;
-                await client.query(`INSERT INTO public.event_extraction_review(source_id,external_ref,payload) SELECT s.id,$2,$3::jsonb FROM public.event_image_sources s JOIN public.event_extraction_schedule q ON q.source_id=s.id WHERE s.id=$1 AND s.ricerca_abilitata AND q.enabled AND s.pagine_anteprima_eventi=$4::text[] ON CONFLICT(source_id,external_ref) DO UPDATE SET payload=EXCLUDED.payload,last_seen_at=NOW()`,[source.id,item.ref,JSON.stringify(item),source.pagine_anteprima_eventi]);
+                await client.query(`INSERT INTO public.event_extraction_review(source_id,external_ref,payload) SELECT s.id,$2,$3::jsonb FROM public.event_image_sources s JOIN public.event_extraction_schedule q ON q.source_id=s.id WHERE s.id=$1 AND s.estrazione_eventi_abilitata IS TRUE AND q.enabled AND s.pagine_anteprima_eventi=$4::text[] ON CONFLICT(source_id,external_ref) DO UPDATE SET payload=EXCLUDED.payload,last_seen_at=NOW()`,[source.id,item.ref,JSON.stringify(item),source.pagine_anteprima_eventi]);
             }
         }
         const authorize = async tx => {
-            const guard = await tx.query(`SELECT s.id FROM public.event_image_sources s JOIN public.event_extraction_schedule q ON q.source_id=s.id WHERE s.id=$1 AND s.dominio=$2 AND s.ricerca_abilitata AND q.enabled AND s.pagine_anteprima_eventi=$3::text[] FOR SHARE OF s,q`,[source.id,source.dominio,source.pagine_anteprima_eventi]);
+            const guard = await tx.query(`SELECT s.id FROM public.event_image_sources s JOIN public.event_extraction_schedule q ON q.source_id=s.id WHERE s.id=$1 AND s.dominio=$2 AND s.estrazione_eventi_abilitata IS TRUE AND q.enabled AND s.pagine_anteprima_eventi=$3::text[] FOR SHARE OF s,q`,[source.id,source.dominio,source.pagine_anteprima_eventi]);
             if (!guard.rowCount) throw Error('AUTHORIZATION_CHANGED');
             const profiles=result.apiAuthorization??[];
             if ([...candidates.values()].some(e=>e.fonte_estrazione==='API') && !profiles.length) throw Error('API_PROVENANCE_MISSING');

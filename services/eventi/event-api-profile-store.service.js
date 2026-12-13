@@ -11,6 +11,17 @@ import {
 // Advanced API Profile Store
 // Configuration integrity and concurrency protection
 
+const PERMISSION_COLUMNS = new Set([
+ 'discovery_abilitata',
+ 'estrazione_eventi_abilitata'
+]);
+
+function assertPermission(permission) {
+ if (!PERMISSION_COLUMNS.has(permission)) {
+  throw new Error('INVALID_SOURCE_PERMISSION');
+ }
+}
+
 // ==================================================
 // NORMALIZE PROFILE REVISION
 // ==================================================
@@ -50,13 +61,18 @@ function normalizeProfileRevision(value) {
 export async function saveApiProfile(
  db,
  sourceId,
- candidate
+ candidate,
+ {
+  permission = 'estrazione_eventi_abilitata'
+ } = {}
 ) {
+ assertPermission(permission);
+
  const { rows: [source] } = await db.query(
   `SELECT dominio
    FROM public.event_image_sources
    WHERE id = $1
-    AND ricerca_abilitata IS TRUE`,
+    AND ${permission} IS TRUE`,
   [sourceId]
  );
 
@@ -97,9 +113,9 @@ export async function saveApiProfile(
 
    FROM public.event_image_sources
 
-WHERE id = $1
- AND dominio = $10
- AND ricerca_abilitata IS TRUE
+   WHERE id = $1
+    AND dominio = $10
+    AND ${permission} IS TRUE
 
    ON CONFLICT (source_id, profile_key)
 
@@ -146,6 +162,7 @@ WHERE id = $1
 
 // ==================================================
 // VERIFY AND SAVE API PROFILE
+// Solo estrazione eventi
 // ==================================================
 
 export async function verifyAndSaveApiProfile(
@@ -168,9 +185,9 @@ export async function verifyAndSaveApiProfile(
    JOIN public.event_image_sources s
     ON s.id = p.source_id
 
- WHERE p.id = $1
+   WHERE p.id = $1
     AND p.status = 'candidate'
-    AND s.ricerca_abilitata IS TRUE`,
+    AND s.estrazione_eventi_abilitata IS TRUE`,
   [id]
  );
 
@@ -246,11 +263,9 @@ export async function verifyAndSaveApiProfile(
     AND target.profile_key = $9
 
     AND target.source_id = source.id
-AND source.dominio = $10
-
-AND source.ricerca_abilitata IS TRUE
-
-AND target.source_id = $11
+    AND source.dominio = $10
+    AND source.estrazione_eventi_abilitata IS TRUE
+    AND target.source_id = $11
 
    RETURNING target.*`,
 
@@ -285,9 +300,9 @@ AND target.source_id = $11
 
 // ==================================================
 // APPROVE API PROFILE
-// ==================================================
-
 // Caller must enforce administrator authorization.
+// Solo estrazione eventi.
+// ==================================================
 
 export async function approveApiProfile(
  db,
@@ -353,7 +368,7 @@ export async function approveApiProfile(
 
     AND target.source_id = source.id
 
-    AND source.ricerca_abilitata IS TRUE
+    AND source.estrazione_eventi_abilitata IS TRUE
 
     AND LOWER(source.dominio) =
         LOWER(
@@ -378,7 +393,7 @@ export async function approveApiProfile(
 
 // ==================================================
 // RECORD API PROFILE RESULT
-// V3.4.4D.2E.6
+// Solo estrazione eventi.
 // ==================================================
 
 export async function recordApiProfileResult(
@@ -497,7 +512,7 @@ export async function recordApiProfileResult(
 
     AND target.source_id = source.id
 
-    AND source.ricerca_abilitata IS TRUE
+    AND source.estrazione_eventi_abilitata IS TRUE
 
     AND LOWER(source.dominio) =
         LOWER(

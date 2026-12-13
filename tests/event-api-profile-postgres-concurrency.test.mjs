@@ -86,7 +86,7 @@ test('PostgreSQL: concorrenza reale profili API', async () => {
 
     const { rows: [source] } = await pool.query(`
       INSERT INTO public.event_image_sources
-        (nome, dominio, ricerca_abilitata)
+        (nome, dominio, estrazione_eventi_abilitata)
       VALUES ($1, $2, TRUE)
       RETURNING id
     `, ['Fonte test concorrenza API', domain]);

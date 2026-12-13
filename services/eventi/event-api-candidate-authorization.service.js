@@ -14,7 +14,8 @@ import {
 export function createApiCandidateAuthorization({
  db,
  allowedHosts = [],
- authorization = null
+ authorization = null,
+ permission = 'discovery_abilitata'
 } = {}) {
 
  const hosts = [...new Set(
@@ -28,7 +29,8 @@ export function createApiCandidateAuthorization({
   authorization ??
   createDynamicSourceAuthorization({
    db,
-   allowedHosts: hosts
+   allowedHosts: hosts,
+   permission
   });
 
  function result(status, extra = {}) {

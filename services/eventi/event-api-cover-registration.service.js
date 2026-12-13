@@ -121,7 +121,7 @@ export async function registerApiCoverCandidates(
                   TRIM(e.immagine_url),''
               ) IS NULL
               AND s.dominio = $5
-              AND s.ricerca_abilitata IS TRUE
+              AND s.estrazione_immagini_abilitata IS TRUE
               AND NULLIF(
                   TRIM(s.condizioni_utilizzo),''
               ) IS NOT NULL

@@ -14,9 +14,9 @@ export async function listMissingEventImages() {
       s.dominio AS image_source_domain,
       ds.url AS source_url,
       ds.terms AS source_terms,
-      COALESCE(
-        s.ricerca_abilitata, false
-      ) AS ricerca_abilitata,
+COALESCE(
+  s.estrazione_immagini_abilitata, false
+) AS estrazione_immagini_abilitata,
       COALESCE(
         s.download_abilitato, false
       ) AS download_abilitato
@@ -40,8 +40,8 @@ export async function listMissingEventImages() {
     paginaEvento: evento.discovery_data?.url || null,
     statoRicerca: !evento.source_url
       ? 'FONTE_MANCANTE'
-      : !evento.ricerca_abilitata
-        ? 'FONTE_DA_AUTORIZZARE'
+  : !evento.estrazione_immagini_abilitata
+  ? 'FONTE_DA_AUTORIZZARE'
         : 'PRONTO_RICERCA'
   }));
 }

@@ -1,3 +1,4 @@
+
 import { inspectCoverReuse } from './event-cover-duplicate.service.js';
 import { saveCoverQualitySafely } from './event-cover-quality-store.service.js';
 import { pool } from '../../db/db.js';
@@ -37,7 +38,8 @@ export async function approveEventImage(
 
 export async function publishEventImage(
   candidateId,
-  buffer
+  buffer,
+  { automatic = false } = {}
 ) {
   const client = await pool.connect();
 
@@ -48,10 +50,16 @@ export async function publishEventImage(
       SELECT
         c.*,
         e.immagine_url AS copertina_attuale,
-        e.stato AS stato_evento
+        e.stato AS stato_evento,
+        s.download_abilitato,
+        s.pubblicazione_automatica,
+        s.licenza AS licenza_fonte,
+        s.verificato_il
       FROM public.event_image_candidates c
       JOIN public.eventi e
         ON e.id = c.evento_id
+      LEFT JOIN public.event_image_sources s
+        ON s.id = c.source_id
       WHERE c.id = $1
       FOR UPDATE OF c, e
     `, [candidateId]);
@@ -62,6 +70,8 @@ export async function publishEventImage(
 
     const candidate = rows[0];
 
+    // Idempotenza: una candidata già pubblicata non deve
+    // dipendere dallo stato attuale della fonte.
     if (candidate.stato === 'published') {
       await client.query('COMMIT');
 
@@ -71,6 +81,20 @@ export async function publishEventImage(
       };
     }
 
+    // Verifica autorizzazioni della fonte.
+    if (
+      !candidate.source_id ||
+      !candidate.download_abilitato ||
+      !candidate.licenza_fonte?.trim() ||
+      !candidate.verificato_il ||
+      (automatic && !candidate.pubblicazione_automatica)
+    ) {
+      throw new Error(
+        'Fonte non autorizzata alla pubblicazione'
+      );
+    }
+
+    // Verifica approvazione e diritti della candidata.
     if (
       candidate.stato !== 'approved' ||
       !candidate.diritti_verificati ||
@@ -81,8 +105,10 @@ export async function publishEventImage(
       );
     }
 
-    if (!['approvato','in_attesa'].includes(candidate.stato_evento)) {
-      throw new Error('Evento non idoneo all’importazione della copertina');
+    if (!['approvato', 'in_attesa'].includes(candidate.stato_evento)) {
+      throw new Error(
+        'Evento non idoneo all’importazione della copertina'
+      );
     }
 
     if (candidate.copertina_attuale?.trim()) {
@@ -92,56 +118,57 @@ export async function publishEventImage(
     }
 
     const duplicateGuardEnabled =
-    process.env.EVENT_COVER_DUPLICATE_GUARD_ENABLED === 'true';
+      process.env.EVENT_COVER_DUPLICATE_GUARD_ENABLED === 'true';
 
-if (duplicateGuardEnabled) {
-    await client.query(
+    if (duplicateGuardEnabled) {
+      await client.query(
         'SELECT pg_advisory_xact_lock($1)',
         [274048]
-    );
+      );
 
-    const reuse = await inspectCoverReuse(client, {
+      const reuse = await inspectCoverReuse(client, {
         eventoId: candidate.evento_id,
         originalUrl: candidate.immagine_originale_url
-    });
+      });
 
-    if (reuse.blocked || reuse.status === 'review_required') {
+      if (reuse.blocked || reuse.status === 'review_required') {
         throw Object.assign(
-            new Error(
-                'Copertina sospetta: associata a ' +
-                reuse.differentTitles +
-                ' altri titoli differenti'
-            ),
-            { status: 409 }
+          new Error(
+            'Copertina sospetta: associata a ' +
+            reuse.differentTitles +
+            ' altri titoli differenti'
+          ),
+          { status: 409 }
         );
+      }
     }
-}
 
-const image = await uploadEventImage(buffer, {
-    beforeUpload: async optimized => {
+    const image = await uploadEventImage(buffer, {
+      beforeUpload: async optimized => {
         if (!duplicateGuardEnabled) return;
 
         const reuse = await inspectCoverReuse(client, {
-            eventoId: candidate.evento_id,
-            originalUrl: candidate.immagine_originale_url,
-            assetHash: optimized.hash
+          eventoId: candidate.evento_id,
+          originalUrl: candidate.immagine_originale_url,
+          assetHash: optimized.hash
         });
 
         if (
-            reuse.blocked ||
-            reuse.status === 'review_required'
+          reuse.blocked ||
+          reuse.status === 'review_required'
         ) {
-            throw Object.assign(
-                new Error(
-                    'Immagine duplicata: associata a ' +
-                    reuse.differentTitles +
-                    ' altri titoli differenti'
-                ),
-                { status: 409 }
-            );
+          throw Object.assign(
+            new Error(
+              'Immagine duplicata: associata a ' +
+              reuse.differentTitles +
+              ' altri titoli differenti'
+            ),
+            { status: 409 }
+          );
         }
-    }
-});
+      }
+    });
+
     const { rows: assets } = await client.query(`
       INSERT INTO public.event_image_assets (
         sha256,
@@ -168,11 +195,11 @@ const image = await uploadEventImage(buffer, {
 
     const asset = assets[0];
 
-await saveCoverQualitySafely(
-    client,
-    asset.id,
-    image.quality
-);
+    await saveCoverQualitySafely(
+      client,
+      asset.id,
+      image.quality
+    );
 
     const updated = await client.query(`
       UPDATE public.eventi

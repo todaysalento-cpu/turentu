@@ -349,7 +349,7 @@ test('approval requires verified operational configuration', async () => {
 
  assert.match(
   sql,
-  /source\.ricerca_abilitata\s+IS\s+TRUE/
+  /source\.estrazione_eventi_abilitata\s+IS\s+TRUE/
  );
 
  assert.match(

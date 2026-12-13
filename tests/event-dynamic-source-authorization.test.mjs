@@ -10,11 +10,11 @@ const HOST = 'regione.puglia.it';
 
 const URL =
  'https://regione.puglia.it/seguilestelle/#comune-8';
-
 const SOURCE = {
- id: '123',
- dominio: HOST,
- ricerca_abilitata: true
+  id: '123',
+  dominio: HOST,
+  discovery_abilitata: true,
+  permission_enabled: true
 };
 
 function setup({
@@ -207,10 +207,10 @@ test('rejects source not registered in database', async () => {
 test('rejects disabled source', async () => {
 
  const {authorization} = setup({
-  rows: [{
-   ...SOURCE,
-   ricerca_abilitata: false
-  }]
+rows: [{
+  ...SOURCE,
+  permission_enabled: false
+}]
  });
 
  const result = await authorization.authorize(URL);
@@ -227,7 +227,7 @@ test('requires explicit boolean authorization', async () => {
   const {authorization} = setup({
    rows: [{
     ...SOURCE,
-    ricerca_abilitata: value
+    permission_enabled: value
    }]
   });
 
@@ -371,7 +371,7 @@ test('rechecks authorization after source revocation', async () => {
   handler: () => ({
    rows: [{
     ...SOURCE,
-    ricerca_abilitata: enabled
+    permission_enabled: enabled
    }]
   })
 

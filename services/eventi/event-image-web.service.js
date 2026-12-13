@@ -354,7 +354,8 @@ async function cercaPagineCopertine(db,event,{originale=false,produzione=false,c
     if(!domini.length) return {pagine:[],avviso:null};
     const {rows}=await db.query(`
         SELECT id,dominio,
-          (ricerca_abilitata AND NULLIF(TRIM(condizioni_utilizzo),'') IS NOT NULL) AS ricerca,
+          (estrazione_immagini_abilitata IS TRUE
+ AND NULLIF(TRIM(condizioni_utilizzo),'') IS NOT NULL) AS ricerca,
           (download_abilitato AND verificato_il IS NOT NULL AND NULLIF(TRIM(licenza),'') IS NOT NULL) AS download
         FROM public.event_image_sources WHERE dominio=ANY($1::text[])
     `,[domini]);
@@ -437,7 +438,8 @@ async function cercaPagineCopertine(db,event,{originale=false,produzione=false,c
                 FROM public.eventi e CROSS JOIN public.event_image_sources s
                 WHERE e.id=$1 AND e.stato IN ('in_attesa','approvato')
                   AND NULLIF(TRIM(e.immagine_url),'') IS NULL
-                  AND s.id=$2 AND s.ricerca_abilitata
+                  AND s.id = $2
+AND s.estrazione_immagini_abilitata IS TRUE
                   AND NULLIF(TRIM(s.condizioni_utilizzo),'') IS NOT NULL
                 ON CONFLICT (evento_id,immagine_originale_url) DO NOTHING
             `,[event.id,fonti.get(url.hostname).id,event.titolo,url.href,immagine,confidenza,tipo]);

@@ -35,7 +35,7 @@ async function run(db, domain, urls, options) {
     const diagnostics = [];
     const {rows} = await db.query(`SELECT p.id,p.endpoint_url,p.query_params,p.config_hash,p.revision
         FROM public.event_api_profiles p JOIN public.event_image_sources s ON s.id=p.source_id
-        WHERE s.dominio=$1 AND s.ricerca_abilitata IS TRUE AND p.status='approved'
+        WHERE s.dominio=$1 AND s.estrazione_eventi_abilitata IS TRUE AND p.status='approved'
         AND p.config_hash=p.approved_config_hash AND p.config_hash=p.verified_config_hash
         AND p.approved_at IS NOT NULL AND p.verified_at IS NOT NULL ORDER BY p.id LIMIT 11`, [domain]);
     if (!rows.length && options.useSpecific === true) {
@@ -77,7 +77,7 @@ async function run(db, domain, urls, options) {
     const valid=[];
     for (const {profile:p,events} of groups) {
         const {rows:authorized}=await db.query(`SELECT p.id FROM public.event_api_profiles p JOIN public.event_image_sources s ON s.id=p.source_id
-            WHERE p.id=$1 AND s.dominio=$2 AND s.ricerca_abilitata IS TRUE AND p.status='approved'
+            WHERE p.id=$1 AND s.dominio=$2 AND s.estrazione_eventi_abilitata IS TRUE AND p.status='approved'
             AND p.config_hash=$3 AND p.revision=$4 AND p.config_hash=p.approved_config_hash AND p.config_hash=p.verified_config_hash
             AND p.approved_at IS NOT NULL AND p.verified_at IS NOT NULL`,[p.id,domain,p.config_hash,p.revision]);
         if (!authorized.length) return empty('NOT_AUTHORIZED',diagnostics);

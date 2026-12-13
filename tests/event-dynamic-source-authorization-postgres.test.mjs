@@ -8,14 +8,12 @@ import {
  createDynamicSourceAuthorization
 } from '../services/eventi/event-dynamic-source-authorization.service.js';
 
+
 test('dynamic source authorization with real PostgreSQL', async t => {
 
  const password = process.env.EVENT_API_TEST_PASSWORD;
 
- assert.ok(
-  password,
-  'EVENT_API_TEST_PASSWORD_REQUIRED'
- );
+ assert.ok(password, 'EVENT_API_TEST_PASSWORD_REQUIRED');
 
  const pool = new pg.Pool({
   host: '127.0.0.1',
@@ -33,10 +31,8 @@ test('dynamic source authorization with real PostgreSQL', async t => {
  let transactionStarted = false;
 
  const suffix = randomUUID();
-
  const HOST = `test-${suffix}.example.org`;
  const OTHER = `other-${suffix}.example.org`;
-
  const URL = `https://${HOST}/eventi/#comune-8`;
 
  let sourceId;
@@ -45,7 +41,7 @@ test('dynamic source authorization with real PostgreSQL', async t => {
 
   db = await pool.connect();
 
-  const {rows:[identity]} = await db.query(`
+  const { rows: [identity] } = await db.query(`
    SELECT
     current_database() AS database,
     current_user AS username,
@@ -57,60 +53,50 @@ test('dynamic source authorization with real PostgreSQL', async t => {
   assert.equal(identity.address, '127.0.0.1');
 
   await db.query('BEGIN');
-
   transactionStarted = true;
 
-  const authorization =
-   createDynamicSourceAuthorization({
-    db,
-    allowedHosts: [HOST, OTHER]
-   });
-
-  await t.test('rejects unregistered source', async () => {
-
-   const result = await authorization.authorize(URL);
-
-   assert.equal(result.status, 'SOURCE_NOT_REGISTERED');
-   assert.equal(result.authorized, false);
-
+  const authorization = createDynamicSourceAuthorization({
+   db,
+   allowedHosts: [HOST, OTHER]
   });
 
-  await t.test('creates disabled test source', async () => {
+  await t.test('rejects unregistered source', async () => {
+   const result = await authorization.authorize(URL);
+   assert.equal(result.status, 'SOURCE_NOT_REGISTERED');
+   assert.equal(result.authorized, false);
+  });
 
-   const {rows:[source]} = await db.query(`
+  await t.test('creates source with independent disabled permissions', async () => {
+
+   const { rows: [source] } = await db.query(`
     INSERT INTO public.event_image_sources (
      nome,
      dominio,
-     ricerca_abilitata,
+     discovery_abilitata,
+     estrazione_eventi_abilitata,
+     estrazione_immagini_abilitata,
      download_abilitato
     )
-    VALUES ($1,$2,false,false)
+    VALUES ($1,$2,false,false,false,false)
     RETURNING id::text AS id
-   `, [
-    'Dynamic authorization test',
-    HOST
-   ]);
+   `, ['Dynamic authorization test', HOST]);
 
    sourceId = source.id;
-
    assert.match(sourceId, /^[1-9][0-9]*$/);
 
   });
 
-  await t.test('rejects disabled PostgreSQL source', async () => {
-
+  await t.test('rejects disabled discovery permission', async () => {
    const result = await authorization.authorize(URL);
-
    assert.equal(result.status, 'SOURCE_DISABLED');
    assert.equal(result.authorized, false);
-
   });
 
-  await t.test('authorizes enabled PostgreSQL source', async () => {
+  await t.test('authorizes discovery without granting other permissions', async () => {
 
    await db.query(`
     UPDATE public.event_image_sources
-    SET ricerca_abilitata = true
+    SET discovery_abilitata = true
     WHERE id = $1
    `, [sourceId]);
 
@@ -121,15 +107,107 @@ test('dynamic source authorization with real PostgreSQL', async t => {
    assert.equal(result.sourceId, sourceId);
    assert.equal(result.navigationUrl, URL);
 
+   const { rows: [permissions] } = await db.query(`
+    SELECT
+     discovery_abilitata,
+     estrazione_eventi_abilitata,
+     estrazione_immagini_abilitata,
+     download_abilitato
+    FROM public.event_image_sources
+    WHERE id = $1
+   `, [sourceId]);
+
+   assert.equal(permissions.discovery_abilitata, true);
+   assert.equal(permissions.estrazione_eventi_abilitata, false);
+   assert.equal(permissions.estrazione_immagini_abilitata, false);
+   assert.equal(permissions.download_abilitato, false);
+
+  });
+  await t.test('authorizes event extraction independently', async () => {
+
+   const eventAuthorization = createDynamicSourceAuthorization({
+    db,
+    allowedHosts: [HOST],
+    permission: 'estrazione_eventi_abilitata'
+   });
+
+   const result = await eventAuthorization.authorize(URL);
+
+   assert.equal(result.status, 'SOURCE_DISABLED');
+   assert.equal(result.authorized, false);
+
+   await db.query(`
+    UPDATE public.event_image_sources
+    SET estrazione_eventi_abilitata = true
+    WHERE id = $1
+   `, [sourceId]);
+
+   const authorized = await eventAuthorization.authorize(URL);
+
+   assert.equal(authorized.status, 'AUTHORIZED');
+   assert.equal(authorized.authorized, true);
+
+   const { rows: [permissions] } = await db.query(`
+    SELECT
+     discovery_abilitata,
+     estrazione_eventi_abilitata,
+     estrazione_immagini_abilitata
+    FROM public.event_image_sources
+    WHERE id = $1
+   `, [sourceId]);
+
+   assert.equal(permissions.discovery_abilitata, true);
+   assert.equal(permissions.estrazione_eventi_abilitata, true);
+   assert.equal(permissions.estrazione_immagini_abilitata, false);
+
   });
 
+  await t.test('authorizes image extraction independently', async () => {
+
+   const imageAuthorization = createDynamicSourceAuthorization({
+    db,
+    allowedHosts: [HOST],
+    permission: 'estrazione_immagini_abilitata'
+   });
+
+   const result = await imageAuthorization.authorize(URL);
+
+   assert.equal(result.status, 'SOURCE_DISABLED');
+   assert.equal(result.authorized, false);
+
+await db.query(`
+    UPDATE public.event_image_sources
+    SET
+     estrazione_eventi_abilitata = false,
+     estrazione_immagini_abilitata = true
+    WHERE id = $1
+   `, [sourceId]);
+
+   const authorized = await imageAuthorization.authorize(URL);
+
+   assert.equal(authorized.status, 'AUTHORIZED');
+   assert.equal(authorized.authorized, true);
+
+   const { rows: [permissions] } = await db.query(`
+    SELECT
+     discovery_abilitata,
+     estrazione_eventi_abilitata,
+     estrazione_immagini_abilitata
+    FROM public.event_image_sources
+    WHERE id = $1
+   `, [sourceId]);
+
+   assert.equal(permissions.discovery_abilitata, true);
+assert.equal(permissions.estrazione_eventi_abilitata, false);
+assert.equal(permissions.estrazione_immagini_abilitata, true);
+
+  });
   await t.test('requires environmental allowlist', async () => {
 
-   const restricted =
-    createDynamicSourceAuthorization({
-     db,
-     allowedHosts: []
-    });
+   const restricted = createDynamicSourceAuthorization({
+    db,
+    allowedHosts: []
+   });
 
    const result = await restricted.authorize(URL);
 
@@ -148,19 +226,14 @@ test('dynamic source authorization with real PostgreSQL', async t => {
 
    assert.equal(first.authorized, true);
    assert.equal(second.authorized, true);
-
    assert.equal(first.sourceId, second.sourceId);
-
-   assert.notEqual(
-    first.navigationUrl,
-    second.navigationUrl
-   );
+   assert.notEqual(first.navigationUrl, second.navigationUrl);
 
   });
 
   await t.test('does not grant image download rights', async () => {
 
-   const {rows:[source]} = await db.query(`
+   const { rows: [source] } = await db.query(`
     SELECT download_abilitato
     FROM public.event_image_sources
     WHERE id = $1
@@ -171,19 +244,15 @@ test('dynamic source authorization with real PostgreSQL', async t => {
    const result = await authorization.authorize(URL);
 
    assert.equal(result.authorized, true);
-
-   assert.equal(
-    Object.hasOwn(result, 'download_abilitato'),
-    false
-   );
+   assert.equal(Object.hasOwn(result, 'download_abilitato'), false);
 
   });
 
-  await t.test('detects authorization revocation', async () => {
+  await t.test('detects discovery authorization revocation', async () => {
 
    await db.query(`
     UPDATE public.event_image_sources
-    SET ricerca_abilitata = false
+    SET discovery_abilitata = false
     WHERE id = $1
    `, [sourceId]);
 
@@ -193,11 +262,11 @@ test('dynamic source authorization with real PostgreSQL', async t => {
 
   });
 
-  await t.test('detects source reactivation', async () => {
+  await t.test('detects discovery reactivation', async () => {
 
    await db.query(`
     UPDATE public.event_image_sources
-    SET ricerca_abilitata = true
+    SET discovery_abilitata = true
     WHERE id = $1
    `, [sourceId]);
 
@@ -217,10 +286,7 @@ test('dynamic source authorization with real PostgreSQL', async t => {
 
    const oldResult = await authorization.authorize(URL);
 
-   assert.equal(
-    oldResult.status,
-    'SOURCE_NOT_REGISTERED'
-   );
+   assert.equal(oldResult.status, 'SOURCE_NOT_REGISTERED');
 
    const newResult = await authorization.authorize(
     `https://${OTHER}/eventi/`
@@ -242,20 +308,16 @@ test('dynamic source authorization with real PostgreSQL', async t => {
     `https://${OTHER}/eventi/`
    );
 
-   assert.equal(
-    result.status,
-    'SOURCE_NOT_REGISTERED'
-   );
+   assert.equal(result.status, 'SOURCE_NOT_REGISTERED');
 
   });
 
   await db.query('ROLLBACK');
-
   transactionStarted = false;
 
   await t.test('rollback leaves no test records', async () => {
 
-   const {rows:[result]} = await db.query(`
+   const { rows: [result] } = await db.query(`
     SELECT COUNT(*)::integer AS total
     FROM public.event_image_sources
     WHERE dominio = ANY($1::text[])
@@ -270,23 +332,16 @@ test('dynamic source authorization with real PostgreSQL', async t => {
   if (db) {
 
    try {
-
     if (transactionStarted) {
      await db.query('ROLLBACK');
     }
-
    } finally {
-
     db.release();
-
     await pool.end();
-
    }
 
   } else {
-
    await pool.end();
-
   }
 
  }

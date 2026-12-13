@@ -62,7 +62,7 @@ test('PostgreSQL: contatori, sospensione e riattivazione API', async () => {
 
     const { rows: [source] } = await db.query(`
       INSERT INTO public.event_image_sources
-        (nome, dominio, ricerca_abilitata)
+        (nome, dominio, estrazione_eventi_abilitata)
       VALUES ($1, $2, TRUE)
       RETURNING id
     `, ['Fonte test contatori API', domain]);
@@ -301,7 +301,7 @@ test('PostgreSQL: contatori, sospensione e riattivazione API', async () => {
     // 13. Fonte disabilitata.
 
     await db.query(
-      'UPDATE public.event_image_sources SET ricerca_abilitata=FALSE WHERE id=$1',
+      'UPDATE public.event_image_sources SET estrazione_eventi_abilitata=FALSE WHERE id=$1',
       [source.id]
     );
 
@@ -315,7 +315,7 @@ test('PostgreSQL: contatori, sospensione e riattivazione API', async () => {
     assert.equal(disabled, null);
 
     await db.query(
-      'UPDATE public.event_image_sources SET ricerca_abilitata=TRUE WHERE id=$1',
+      'UPDATE public.event_image_sources SET estrazione_eventi_abilitata=TRUE WHERE id=$1',
       [source.id]
     );
 

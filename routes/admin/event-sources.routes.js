@@ -50,14 +50,16 @@ async function anteprimaFonte(fonte) {
     const dominio=fonte.match(idFonteWeb)?.[1];
     if(!dominio) return leggiAnteprimaEventi(fonte);
     const {rows:[riga]}=await pool.query(
-        'SELECT pagine_anteprima_eventi FROM public.event_image_sources WHERE dominio=$1 AND ricerca_abilitata IS TRUE',[dominio]
+        'SELECT pagine_anteprima_eventi FROM public.event_image_sources WHERE dominio=$1 AND discovery_abilitata IS TRUE',[dominio]
     );
     if(!riga?.pagine_anteprima_eventi?.length) return null;
     const dynamicEnqueue = process.env.EVENT_DYNAMIC_RENDER_ENABLED === 'true'
         ? createDynamicAutoEnqueue() : null;
     const estrazione=await extractEventSource(pool,dominio,riga.pagine_anteprima_eventi,{dynamicEnqueue});
     const {schede,pagine,apiCandidates,apiDiagnostics,apiExecution}=estrazione;
-    const apiRegistration=await registerDiscoveredApiProfiles(pool,dominio,apiCandidates);
+    const apiRegistration=await registerDiscoveredApiProfiles(pool, dominio, apiCandidates, {
+  permission: 'discovery_abilitata'
+});
     const oggi=giornoItaliano(new Date());
     const candidati=schede.flatMap(evento=>{
         const {mancanti,candidato,giorno,ora,inizio}=preparaEventoDiscovery(evento);
@@ -126,7 +128,9 @@ router.post('/discovery',async (req,res,next)=>{
         const fonti=await discoverEventSources(query,{db:pool,key,dynamicEnqueue,includeApiCandidates:true});
         const subject=String(req.user.id);
         for (const fonte of fonti) {
-            fonte.apiRegistration=await registerDiscoveredApiProfiles(pool,fonte.dominio,fonte.apiCandidates);
+            fonte.apiRegistration=await registerDiscoveredApiProfiles(pool, fonte.dominio, fonte.apiCandidates, {
+  permission: 'discovery_abilitata'
+});
             delete fonte.apiCandidates;
             const pagine=fonte.pagine.filter(pagina=>pagina.leggibile!==false&&pagina.url.length<=2048).map(pagina=>pagina.url);
             fonte.salvataggio=pagine.length?jwt.sign({fonte:{dominio:fonte.dominio,pagine}},chiaveDiscovery,{
@@ -239,7 +243,7 @@ router.post('/importa/:fonte',async (req,res,next)=>{
         const anteprima=await richiesta.promessa;
         if(importCache.get(fonte)!==richiesta) return res.status(409).json({message:"Anteprima modificata. Aggiorna e riprova."});
         if(idFonteWeb.test(fonte)){
-            const {rows}=await pool.query("SELECT id FROM public.event_image_sources WHERE dominio=$1 AND ricerca_abilitata IS TRUE",[fonte.match(idFonteWeb)[1]]);
+            const {rows}=await pool.query("SELECT id FROM public.event_image_sources WHERE dominio=$1 AND estrazione_eventi_abilitata IS TRUE",[fonte.match(idFonteWeb)[1]]);
             if(!rows.length) return res.status(409).json({message:"Fonte non autorizzata."});
         }
         if(!anteprima) return res.status(404).json({message:'Fonte non disponibile.'});
@@ -282,14 +286,14 @@ router.post('/importa/:fonte',async (req,res,next)=>{
 const scheduleId=v=>typeof v==='string' && /^[1-9][0-9]{0,18}$/.test(v) && BigInt(v)<=9223372036854775807n;
 const scheduleHandler=fn=>async(req,res,next)=>{res.set('Cache-Control','private, no-store');try{await fn(req,res);}catch(e){next(e);}};
 router.get('/schedule',scheduleHandler(async(req,res)=>{
-    const {rows}=await pool.query(`SELECT s.id::text AS source_id,s.nome,s.dominio,s.ricerca_abilitata,COALESCE(cardinality(s.pagine_anteprima_eventi),0) AS pages,COALESCE(q.enabled,false) AS enabled,COALESCE(q.status,'disabled') AS status,q.next_run_at,q.last_started_at,q.last_completed_at,q.last_success_at,q.total_runs,q.total_imported,q.consecutive_failures,q.last_result FROM public.event_image_sources s LEFT JOIN public.event_extraction_schedule q ON q.source_id=s.id ORDER BY s.nome,s.id`);
+    const {rows}=await pool.query(`SELECT s.id::text AS source_id,s.nome,s.dominio,s.estrazione_eventi_abilitata AS estrazione_eventi_abilitata,COALESCE(cardinality(s.pagine_anteprima_eventi),0) AS pages,COALESCE(q.enabled,false) AS enabled,COALESCE(q.status,'disabled') AS status,q.next_run_at,q.last_started_at,q.last_completed_at,q.last_success_at,q.total_runs,q.total_imported,q.consecutive_failures,q.last_result FROM public.event_image_sources s LEFT JOIN public.event_extraction_schedule q ON q.source_id=s.id ORDER BY s.nome,s.id`);
     res.json({fonti:rows,workerEnabled:process.env.EVENT_EXTRACTION_WORKER_ENABLED==='true',autoImportEnabled:process.env.EVENT_EXTRACTION_AUTO_IMPORT_ENABLED==='true'});
 }));
 router.get('/schedule/stats',scheduleHandler(async(req,res)=>{
     const {rows}=await pool.query(`SELECT count(*) FILTER(WHERE enabled) AS enabled,count(*) FILTER(WHERE enabled AND next_run_at<=NOW()) AS due,COALESCE(sum(total_imported),0) AS imported,count(*) FILTER(WHERE status='running') AS running FROM public.event_extraction_schedule`);res.json(rows[0]);
 }));
 async function setSchedule(ids,enabled){
-    return pool.query(`INSERT INTO public.event_extraction_schedule AS q(source_id,enabled,status,next_run_at) SELECT id,$2,CASE WHEN $2 THEN 'pending' ELSE 'disabled' END,NOW() FROM public.event_image_sources WHERE id=ANY($1::bigint[]) AND (NOT $2 OR (ricerca_abilitata AND cardinality(pagine_anteprima_eventi)>0)) ON CONFLICT(source_id) DO UPDATE SET enabled=EXCLUDED.enabled,status=CASE WHEN q.status='running' THEN q.status ELSE EXCLUDED.status END,next_run_at=CASE WHEN q.enabled AND EXCLUDED.enabled THEN q.next_run_at ELSE NOW() END,updated_at=NOW() RETURNING source_id::text,enabled,status`,[ids,enabled]);
+    return pool.query(`INSERT INTO public.event_extraction_schedule AS q(source_id,enabled,status,next_run_at) SELECT id,$2,CASE WHEN $2 THEN 'pending' ELSE 'disabled' END,NOW() FROM public.event_image_sources WHERE id=ANY($1::bigint[]) AND (NOT $2 OR (estrazione_eventi_abilitata IS TRUE AND cardinality(pagine_anteprima_eventi)>0)) ON CONFLICT(source_id) DO UPDATE SET enabled=EXCLUDED.enabled,status=CASE WHEN q.status='running' THEN q.status ELSE EXCLUDED.status END,next_run_at=CASE WHEN q.enabled AND EXCLUDED.enabled THEN q.next_run_at ELSE NOW() END,updated_at=NOW() RETURNING source_id::text,enabled,status`,[ids,enabled]);
 }
 router.patch('/schedule/:id',scheduleHandler(async(req,res)=>{
     if(!scheduleId(req.params.id)||typeof req.body?.enabled!=='boolean')return res.status(400).json({message:'Invalid schedule'});
@@ -301,7 +305,7 @@ router.post('/schedule/bulk',scheduleHandler(async(req,res)=>{
 }));
 router.post('/schedule/:id/run',scheduleHandler(async(req,res)=>{
     if(!scheduleId(req.params.id))return res.status(400).json({message:'Invalid source'});
-    const {rows}=await pool.query(`UPDATE public.event_extraction_schedule q SET next_run_at=NOW(),status='pending',updated_at=NOW() FROM public.event_image_sources s WHERE q.source_id=$1 AND s.id=q.source_id AND q.enabled AND s.ricerca_abilitata AND cardinality(s.pagine_anteprima_eventi)>0 AND q.status NOT IN ('running','rate_limited') RETURNING q.source_id::text,q.next_run_at`,[req.params.id]);
+    const {rows}=await pool.query(`UPDATE public.event_extraction_schedule q SET next_run_at=NOW(),status='pending',updated_at=NOW() FROM public.event_image_sources s WHERE q.source_id=$1 AND s.id=q.source_id AND q.enabled AND s.estrazione_eventi_abilitata IS TRUE AND cardinality(s.pagine_anteprima_eventi)>0 AND q.status NOT IN ('running','rate_limited') RETURNING q.source_id::text,q.next_run_at`,[req.params.id]);
     if(!rows.length)return res.status(409).json({message:'Source disabled, running or rate limited'});res.status(202).json(rows[0]);
 }));
 export default router;

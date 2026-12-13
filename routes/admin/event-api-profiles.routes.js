@@ -8,7 +8,7 @@ const guard = b => typeof b?.expectedConfigHash === 'string' && /^[a-f0-9]{64}$/
 export function createEventApiProfilesRouter({db, invalidate = () => {}}) {
  const router = express.Router();
  let busy = false;
- const load = async id => (await db.query(`SELECT p.*, s.dominio AS source_domain, s.ricerca_abilitata AS source_enabled FROM public.event_api_profiles p JOIN public.event_image_sources s ON s.id=p.source_id WHERE p.id=$1`, [id])).rows[0];
+ const load = async id => (await db.query(`SELECT p.*, s.dominio AS source_domain, s.estrazione_eventi_abilitata AS source_enabled FROM public.event_api_profiles p JOIN public.event_image_sources s ON s.id=p.source_id WHERE p.id=$1`, [id])).rows[0];
  const wrap = fn => async (req,res,next) => {
   res.set('Cache-Control','private, no-store');
   if(req.params.id && !validId(req.params.id)) return res.status(400).json({error:'INVALID_ID'});

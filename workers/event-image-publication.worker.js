@@ -83,10 +83,16 @@ async function processItem(client, item) {
       c.diritti_verificati,
       c.licenza,
       e.stato AS stato_evento,
-      e.immagine_url
+      e.immagine_url,
+      s.download_abilitato,
+      s.pubblicazione_automatica,
+      s.licenza AS licenza_fonte,
+      s.verificato_il
     FROM public.event_image_candidates c
     JOIN public.eventi e
       ON e.id = c.evento_id
+    LEFT JOIN public.event_image_sources s
+      ON s.id = c.source_id
     WHERE c.id = $1
   `, [item.candidate_id]);
 
@@ -123,16 +129,31 @@ async function processItem(client, item) {
       'Approvazione o diritti mancanti'
     );
   }
+  if (
+    !candidate.download_abilitato ||
+    !candidate.pubblicazione_automatica ||
+    !candidate.licenza_fonte?.trim() ||
+    !candidate.verificato_il
+  ) {
+    return finishItem(
+      client,
+      item,
+      'error',
+      'Fonte non autorizzata al download o alla pubblicazione automatica'
+    );
+  }
+
 
   try {
     const buffer = await downloadCandidateImage(
       item.candidate_id
     );
 
-    await publishEventImage(
-      item.candidate_id,
-      buffer
-    );
+await publishEventImage(
+  item.candidate_id,
+  buffer,
+  { automatic: true }
+);
 
     await finishItem(client, item, 'published');
 

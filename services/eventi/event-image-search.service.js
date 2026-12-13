@@ -47,7 +47,7 @@ async function checkPermission() {
   const source = await getSource();
 
   if (
-    !source?.ricerca_abilitata ||
+    !source?.estrazione_immagini_abilitata ||
     !source.condizioni_utilizzo?.trim()
   ) {
     throw new Error('Fonte non autorizzata alla ricerca');
@@ -83,7 +83,7 @@ async function registerCandidate(event, source, image) {
     CROSS JOIN public.event_image_sources s
     WHERE e.id = $1
       AND s.id = $2
-      AND s.ricerca_abilitata = true
+      AND s.estrazione_immagini_abilitata = true
     ON CONFLICT (
       evento_id,
       immagine_originale_url
@@ -238,7 +238,7 @@ export async function searchEventImages({
       const source = await getSource();
 
       if (
-        !source?.ricerca_abilitata ||
+        !source?.estrazione_immagini_abilitata ||
         !source.condizioni_utilizzo?.trim()
       ) {
         stats.bloccati++;

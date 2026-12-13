@@ -1,3 +1,4 @@
+
 import { publishManualEventImage } from '../../services/eventi/event-image-manual.service.js';
 import express from 'express';
 import { pool } from '../../db/db.js';
@@ -178,57 +179,191 @@ router.get('/sources', handle(async (req, res) => {
 // ======================================================
 
 function dominioPubblico(valore) {
-  if(typeof valore!=='string') return null;
-  const dominio=valore.trim().toLowerCase();
-  const etichetta='[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
-  const regola=new RegExp('^(?:'+etichetta+'\\.)+[a-z]{2,63}$');
-  return dominio.length<=150&&regola.test(dominio)&&! /\.(?:local|localhost|test|internal|invalid|onion)$/i.test(dominio)
-    ? dominio : null;
+  if (typeof valore !== 'string') return null;
+
+  const dominio = valore.trim().toLowerCase();
+
+  const etichetta = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
+  const regola = new RegExp('^(?:' + etichetta + '\\.)+[a-z]{2,63}$');
+
+  return dominio.length <= 150 &&
+    regola.test(dominio) &&
+    ! /\.(?:local|localhost|test|internal|invalid|onion)$/i.test(dominio)
+      ? dominio
+      : null;
 }
 
-router.post('/sources', handle(async (req,res)=>{
-  const dominio=dominioPubblico(req.body?.dominio);
-  if(!dominio) return res.status(400).json({success:false,error:'Inserisci un dominio pubblico, ad esempio www.teatro.it'});
+// ------------------------------------------------------
+// CREAZIONE SINGOLA FONTE
+// Nessun permesso viene concesso automaticamente.
+// ------------------------------------------------------
+
+router.post('/sources', handle(async (req, res) => {
+  const dominio = dominioPubblico(req.body?.dominio);
+
+  if (!dominio) {
+    return res.status(400).json({
+      success: false,
+      error: 'Inserisci un dominio pubblico, ad esempio www.teatro.it'
+    });
+  }
+
   await pool.query(`
-    INSERT INTO public.event_image_sources(nome,dominio)
-    VALUES ($1,$1) ON CONFLICT (dominio) DO NOTHING
-  `,[dominio]);
-  return res.json({success:true,dominio});
+    INSERT INTO public.event_image_sources (
+      nome,
+      dominio,
+      discovery_abilitata,
+      estrazione_eventi_abilitata,
+      estrazione_immagini_abilitata,
+      download_abilitato,
+      pubblicazione_automatica
+    )
+    VALUES ($1, $1, FALSE, FALSE, FALSE, FALSE, FALSE)
+    ON CONFLICT (dominio) DO NOTHING
+  `, [dominio]);
+
+  return res.json({
+    success: true,
+    dominio
+  });
 }));
 
-router.post('/sources/abilita-lotto', handle(async (req,res)=>{
-  const {domini,condizioni_utilizzo,abilita_download,licenza,diritti_verificati}=req.body??{};
-  const condizioni=typeof condizioni_utilizzo==='string'?condizioni_utilizzo.trim():'';
-  const licenzaConfermata=typeof licenza==='string'?licenza.trim():'';
-  if(!Array.isArray(domini)||!domini.length||domini.length>50||
-      !condizioni||condizioni.length>2000||typeof abilita_download!=='boolean'||
-      (abilita_download&&(diritti_verificati!==true||!licenzaConfermata||licenzaConfermata.length>200))){
-    return res.status(400).json({success:false,error:'Controlla domini, condizioni d’uso e licenza.'});
+// ------------------------------------------------------
+// ABILITAZIONE ESPLICITA LOTTO FONTI IMMAGINI
+// L'operazione abilita la ricerca immagini, non gli eventi.
+// ------------------------------------------------------
+
+router.post('/sources/abilita-lotto', handle(async (req, res) => {
+  const {
+    domini,
+    condizioni_utilizzo,
+    abilita_download,
+    licenza,
+    diritti_verificati
+  } = req.body ?? {};
+
+  const condizioni = typeof condizioni_utilizzo === 'string'
+    ? condizioni_utilizzo.trim()
+    : '';
+
+  const licenzaConfermata = typeof licenza === 'string'
+    ? licenza.trim()
+    : '';
+
+  if (
+    !Array.isArray(domini) ||
+    !domini.length ||
+    domini.length > 50 ||
+    !condizioni ||
+    condizioni.length > 2000 ||
+    typeof abilita_download !== 'boolean' ||
+    (
+      abilita_download &&
+      (
+        diritti_verificati !== true ||
+        !licenzaConfermata ||
+        licenzaConfermata.length > 200
+      )
+    )
+  ) {
+    return res.status(400).json({
+      success: false,
+      error: 'Controlla domini, condizioni d’uso e licenza.'
+    });
   }
-  const selezione=[...new Set(domini.map(dominioPubblico))];
-  if(selezione.includes(null)){
-    return res.status(400).json({success:false,error:'Selezione contenente un dominio non valido.'});
+
+  const selezione = [...new Set(domini.map(dominioPubblico))];
+
+  if (selezione.includes(null)) {
+    return res.status(400).json({
+      success: false,
+      error: 'Selezione contenente un dominio non valido.'
+    });
   }
-  const {rows}=await pool.query(`
+
+  const { rows } = await pool.query(`
     INSERT INTO public.event_image_sources AS fonte
-      (nome,dominio,ricerca_abilitata,download_abilitato,condizioni_utilizzo,licenza,verificato_il)
-    SELECT dominio,dominio,TRUE,$3,$2,CASE WHEN $3 THEN $4 ELSE NULL END,
-           CASE WHEN $3 THEN NOW() ELSE NULL END
+      (
+        nome,
+        dominio,
+        discovery_abilitata,
+        estrazione_eventi_abilitata,
+        estrazione_immagini_abilitata,
+        download_abilitato,
+        pubblicazione_automatica,
+        condizioni_utilizzo,
+        licenza,
+        verificato_il
+      )
+    SELECT
+      dominio,
+      dominio,
+      FALSE,
+      FALSE,
+      TRUE,
+      $3,
+      FALSE,
+      $2,
+      CASE WHEN $3 THEN $4 ELSE NULL END,
+      CASE WHEN $3 THEN NOW() ELSE NULL END
     FROM unnest($1::text[]) AS nuovi(dominio)
     ORDER BY dominio
+
     ON CONFLICT (dominio) DO UPDATE SET
-      ricerca_abilitata=TRUE,
-      download_abilitato=fonte.download_abilitato OR EXCLUDED.download_abilitato,
-      condizioni_utilizzo=COALESCE(NULLIF(TRIM(fonte.condizioni_utilizzo),''),EXCLUDED.condizioni_utilizzo),
-      licenza=COALESCE(NULLIF(TRIM(fonte.licenza),''),EXCLUDED.licenza),
-      verificato_il=COALESCE(fonte.verificato_il,EXCLUDED.verificato_il)
-    WHERE (NULLIF(TRIM(fonte.condizioni_utilizzo),'') IS NULL OR TRIM(fonte.condizioni_utilizzo)=EXCLUDED.condizioni_utilizzo)
-      AND (NOT EXCLUDED.download_abilitato OR NULLIF(TRIM(fonte.licenza),'') IS NULL OR TRIM(fonte.licenza)=EXCLUDED.licenza)
-    RETURNING dominio,ricerca_abilitata,download_abilitato
-  `,[selezione,condizioni,abilita_download,licenzaConfermata]);
-  const abilitate=new Set(rows.map(fonte=>fonte.dominio));
-  return res.json({success:true,abilitate:rows,da_verificare:selezione.filter(dominio=>!abilitate.has(dominio))});
+      estrazione_immagini_abilitata = TRUE,
+      download_abilitato =
+        fonte.download_abilitato OR EXCLUDED.download_abilitato,
+      condizioni_utilizzo =
+        COALESCE(
+          NULLIF(TRIM(fonte.condizioni_utilizzo), ''),
+          EXCLUDED.condizioni_utilizzo
+        ),
+      licenza =
+        COALESCE(
+          NULLIF(TRIM(fonte.licenza), ''),
+          EXCLUDED.licenza
+        ),
+      verificato_il =
+        COALESCE(fonte.verificato_il, EXCLUDED.verificato_il)
+
+    WHERE
+      (
+        NULLIF(TRIM(fonte.condizioni_utilizzo), '') IS NULL
+        OR TRIM(fonte.condizioni_utilizzo) = EXCLUDED.condizioni_utilizzo
+      )
+      AND (
+        NOT EXCLUDED.download_abilitato
+        OR NULLIF(TRIM(fonte.licenza), '') IS NULL
+        OR TRIM(fonte.licenza) = EXCLUDED.licenza
+      )
+
+    RETURNING
+      dominio,
+      discovery_abilitata,
+      estrazione_eventi_abilitata,
+      estrazione_immagini_abilitata,
+      download_abilitato
+  `, [
+    selezione,
+    condizioni,
+    abilita_download,
+    licenzaConfermata
+  ]);
+
+  const abilitate = new Set(rows.map(fonte => fonte.dominio));
+
+  return res.json({
+    success: true,
+    abilitate: rows,
+    da_verificare: selezione.filter(
+      dominio => !abilitate.has(dominio)
+    )
+  });
 }));
+
+// ------------------------------------------------------
+// MODIFICA PERMESSI E DIRITTI DELLA FONTE
+// ------------------------------------------------------
 
 router.patch('/sources/:id', handle(async (req, res) => {
   const id = validId(req.params.id);
@@ -241,7 +376,6 @@ router.patch('/sources/:id', handle(async (req, res) => {
   }
 
   const {
-    ricerca_abilitata,
     download_abilitato,
     pubblicazione_automatica,
     condizioni_utilizzo,
@@ -249,8 +383,13 @@ router.patch('/sources/:id', handle(async (req, res) => {
     diritti_verificati
   } = req.body || {};
 
+  // Compatibilità temporanea con il vecchio Admin.
+  const estrazione_immagini_abilitata =
+    req.body?.estrazione_immagini_abilitata ??
+    req.body?.ricerca_abilitata;
+
   if (
-    typeof ricerca_abilitata !== 'boolean' ||
+    typeof estrazione_immagini_abilitata !== 'boolean' ||
     typeof download_abilitato !== 'boolean' ||
     typeof pubblicazione_automatica !== 'boolean'
   ) {
@@ -291,7 +430,7 @@ router.patch('/sources/:id', handle(async (req, res) => {
   }
 
   if (
-    ricerca_abilitata &&
+    estrazione_immagini_abilitata &&
     !condizioni_utilizzo?.trim()
   ) {
     return res.status(400).json({
@@ -324,7 +463,6 @@ router.patch('/sources/:id', handle(async (req, res) => {
   }
 
   // Pubblicazione automatica non ancora disponibile.
-
   if (pubblicazione_automatica) {
     return res.status(409).json({
       success: false,
@@ -335,7 +473,7 @@ router.patch('/sources/:id', handle(async (req, res) => {
   const { rows } = await pool.query(`
     UPDATE public.event_image_sources
     SET
-      ricerca_abilitata = $2,
+      estrazione_immagini_abilitata = $2,
       download_abilitato = $3,
       pubblicazione_automatica = $4,
       condizioni_utilizzo = $5,
@@ -348,7 +486,7 @@ router.patch('/sources/:id', handle(async (req, res) => {
     RETURNING *
   `, [
     id,
-    ricerca_abilitata,
+    estrazione_immagini_abilitata,
     download_abilitato,
     pubblicazione_automatica,
     condizioni_utilizzo?.trim() || null,
@@ -492,100 +630,122 @@ router.post('/:id/publish', handle(async (req, res) => {
   });
 }));
 
+// ======================================================
+// CARICAMENTO MANUALE
+// ======================================================
+
 router.post('/manual', async (req, res) => {
   try {
     const result = await publishManualEventImage(req.body || {});
-    res.json({ success: true, result });
+
+    res.json({
+      success: true,
+      result
+    });
   } catch (error) {
     console.error('[EVENT IMAGE MANUAL]', error.message);
-    const status = [400,404,409,413].includes(error.status) ? error.status : 500;
-    res.status(status).json({ success: false, error: status === 500 ? 'Caricamento immagine non riuscito' : error.message });
+
+    const status = [400, 404, 409, 413].includes(error.status)
+      ? error.status
+      : 500;
+
+    res.status(status).json({
+      success: false,
+      error: status === 500
+        ? 'Caricamento immagine non riuscito'
+        : error.message
+    });
   }
 });
-router.patch('/sources/:id/quality', handle(async (req,res) => {
 
-    if (
-        process.env.EVENT_COVER_QUALITY_ENABLED
-            !== 'true'
-    ) {
-        return res.status(403).json({
-            success:false,
-            error:'Cover Quality Engine disabilitato'
-        });
-    }
+// ======================================================
+// CONFIGURAZIONE COVER QUALITY ENGINE
+// ======================================================
 
-    const id = validId(req.params.id);
-
-    const {
-        analisi_qualita_abilitata,
-        analisi_ai_abilitata,
-        autorizzazione_verificata
-    } = req.body ?? {};
-
-    if (
-        !id ||
-        typeof analisi_qualita_abilitata !== 'boolean' ||
-        typeof analisi_ai_abilitata !== 'boolean'
-    ) {
-        return res.status(400).json({
-            success:false,
-            error:'Configurazione non valida'
-        });
-    }
-
-    if (
-        analisi_ai_abilitata &&
-        !analisi_qualita_abilitata
-    ) {
-        return res.status(400).json({
-            success:false,
-            error:'Abilitare prima l analisi tecnica'
-        });
-    }
-
-    if (
-        analisi_qualita_abilitata &&
-        autorizzazione_verificata !== true
-    ) {
-        return res.status(400).json({
-            success:false,
-            error:'Confermare le autorizzazioni della fonte'
-        });
-    }
-
-    const { rows } = await pool.query(`
-        UPDATE public.event_image_sources
-        SET
-            analisi_qualita_abilitata = $2,
-            analisi_ai_abilitata = $3
-        WHERE id = $1
-          AND (
-              $2 = FALSE
-              OR (
-                  download_abilitato = TRUE
-                  AND verificato_il IS NOT NULL
-                  AND NULLIF(TRIM(licenza),'') IS NOT NULL
-                  AND NULLIF(TRIM(condizioni_utilizzo),'')
-                      IS NOT NULL
-              )
-          )
-        RETURNING *
-    `,[
-        id,
-        analisi_qualita_abilitata,
-        analisi_ai_abilitata
-    ]);
-
-    if (!rows.length) {
-        return res.status(409).json({
-            success:false,
-            error:'Fonte inesistente o autorizzazioni mancanti'
-        });
-    }
-
-    return res.json({
-        success:true,
-        fonte:rows[0]
+router.patch('/sources/:id/quality', handle(async (req, res) => {
+  if (
+    process.env.EVENT_COVER_QUALITY_ENABLED
+      !== 'true'
+  ) {
+    return res.status(403).json({
+      success: false,
+      error: 'Cover Quality Engine disabilitato'
     });
+  }
+
+  const id = validId(req.params.id);
+
+  const {
+    analisi_qualita_abilitata,
+    analisi_ai_abilitata,
+    autorizzazione_verificata
+  } = req.body ?? {};
+
+  if (
+    !id ||
+    typeof analisi_qualita_abilitata !== 'boolean' ||
+    typeof analisi_ai_abilitata !== 'boolean'
+  ) {
+    return res.status(400).json({
+      success: false,
+      error: 'Configurazione non valida'
+    });
+  }
+
+  if (
+    analisi_ai_abilitata &&
+    !analisi_qualita_abilitata
+  ) {
+    return res.status(400).json({
+      success: false,
+      error: 'Abilitare prima l analisi tecnica'
+    });
+  }
+
+  if (
+    analisi_qualita_abilitata &&
+    autorizzazione_verificata !== true
+  ) {
+    return res.status(400).json({
+      success: false,
+      error: 'Confermare le autorizzazioni della fonte'
+    });
+  }
+
+  const { rows } = await pool.query(`
+    UPDATE public.event_image_sources
+    SET
+      analisi_qualita_abilitata = $2,
+      analisi_ai_abilitata = $3
+    WHERE id = $1
+      AND (
+        $2 = FALSE
+        OR (
+          download_abilitato = TRUE
+          AND verificato_il IS NOT NULL
+          AND NULLIF(TRIM(licenza),'') IS NOT NULL
+          AND NULLIF(TRIM(condizioni_utilizzo),'')
+              IS NOT NULL
+        )
+      )
+    RETURNING *
+  `, [
+    id,
+    analisi_qualita_abilitata,
+    analisi_ai_abilitata
+  ]);
+
+  if (!rows.length) {
+    return res.status(409).json({
+      success: false,
+      error: 'Fonte inesistente o autorizzazioni mancanti'
+    });
+  }
+
+  return res.json({
+    success: true,
+    fonte: rows[0]
+  });
 }));
+
 export default router;

@@ -7,11 +7,26 @@ import {
     queryEventAuthorization
 } from './event-authorization-db.service.js';
 
+// Le colonne utilizzabili sono definite esclusivamente qui.
+// Non accettare mai identificatori SQL arbitrari.
+const PERMISSION_COLUMNS = new Set([
+    'discovery_abilitata',
+    'estrazione_eventi_abilitata',
+    'estrazione_immagini_abilitata'
+]);
+
 export function createDynamicSourceAuthorization({
     db,
     allowedHosts = [],
-    timeoutMs = 2000
+    timeoutMs = 2000,
+    permission = 'discovery_abilitata'
 } = {}) {
+
+    if (
+        !PERMISSION_COLUMNS.has(permission)
+    ) {
+        throw new Error('INVALID_SOURCE_PERMISSION');
+    }
 
     if (
         !Number.isInteger(timeoutMs) ||
@@ -29,7 +44,6 @@ export function createDynamicSourceAuthorization({
     );
 
     function result(status, extra = {}) {
-
         return {
             authorized: status === 'AUTHORIZED',
             status,
@@ -38,7 +52,6 @@ export function createDynamicSourceAuthorization({
             navigationUrl: null,
             ...extra
         };
-
     }
 
     return {
@@ -67,7 +80,7 @@ export function createDynamicSourceAuthorization({
                     `SELECT
                         id::text AS id,
                         dominio,
-                        ricerca_abilitata
+                        ${permission} AS permission_enabled
                      FROM public.event_image_sources
                      WHERE dominio = $1
                      LIMIT 1`,
@@ -89,7 +102,7 @@ export function createDynamicSourceAuthorization({
                     });
                 }
 
-                if (source.ricerca_abilitata !== true) {
+                if (source.permission_enabled !== true) {
                     return result('SOURCE_DISABLED', {
                         hostname
                     });
@@ -123,9 +136,6 @@ export function createDynamicSourceAuthorization({
                 });
 
             }
-
         }
-
     };
-
 }

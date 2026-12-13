@@ -13,7 +13,7 @@ export async function executeApprovedApiProfile(db, id, {
         FROM public.event_api_profiles p
         JOIN public.event_image_sources s ON s.id = p.source_id
         WHERE p.id = $1 AND p.status = 'approved'
-        AND s.ricerca_abilitata IS TRUE
+        AND s.estrazione_eventi_abilitata IS TRUE
         AND p.config_hash = p.approved_config_hash
         AND p.config_hash = p.verified_config_hash
         AND p.verified_at IS NOT NULL AND p.approved_at IS NOT NULL`, [id]);
@@ -32,7 +32,7 @@ export async function executeApprovedApiProfile(db, id, {
                 WHERE p.id = $1 AND p.status = 'approved' AND p.config_hash = $2
                 AND p.revision = $3 AND p.approved_config_hash = p.config_hash
                 AND p.verified_config_hash = p.config_hash
-                AND s.ricerca_abilitata IS TRUE AND s.dominio = $4`,
+                AND s.estrazione_eventi_abilitata IS TRUE AND s.dominio = $4`,
                 [id, p.config_hash, p.revision, p.source_domain]);
             if (!rows.length) throw new Error('API_AUTHORIZATION_CHANGED');
             return transport(value);

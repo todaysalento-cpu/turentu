@@ -50,7 +50,7 @@ test('PostgreSQL: persistenza e deduplicazione profili API', async () => {
 
     const { rows: [source] } = await db.query(`
       INSERT INTO public.event_image_sources
-        (nome, dominio, ricerca_abilitata)
+        (nome, dominio, estrazione_eventi_abilitata)
       VALUES ($1, $2, TRUE)
       RETURNING id
     `, ['Fonte API di test', domain]);

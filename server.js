@@ -79,7 +79,7 @@ const port = process.env.PORT || 3001;
 // ======================= CORS AGGIORNATO E PERMISSIVO =======================
 const isAllowedOrigin = (origin, callback) => {
   if (!origin) return callback(null, true);
-  const allowed = ['http://localhost:3000', 'https://turentumi.vercel.app', 'https://turentu.onrender.com', 'https://admin.turentu.com', 'https://turentu-admin.pages.dev', 'https://turentu-web-preview.pages.dev', 'https://www.turentu.com', 'https://turentu.com', 'https://today.turentu.com', 'https://hidden-dawn-3c29.todaysalento.workers.dev', 'https://hidden-truth-056d.todaysalento.workers.dev'];
+  const allowed = ['http://127.0.0.1:8088', 'http://localhost:8088', 'http://localhost:3000', 'https://turentumi.vercel.app', 'https://turentu.onrender.com', 'https://admin.turentu.com', 'https://turentu-admin.pages.dev', 'https://turentu-web-preview.pages.dev', 'https://www.turentu.com', 'https://turentu.com', 'https://today.turentu.com', 'https://hidden-dawn-3c29.todaysalento.workers.dev', 'https://hidden-truth-056d.todaysalento.workers.dev'];
   if (allowed.includes(origin) || origin.endsWith('.vercel.app') || origin.endsWith('.onrender.com')) {
     return callback(null, true);
   }

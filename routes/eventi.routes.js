@@ -100,12 +100,6 @@ router.get('/search', async (req, res) => {
 
     query += ` AND COALESCE(data_fine, data_inizio) > NOW()`;
 
-    if (categoria && categoria !== 'all' && categoria !== 'Tutti') {
-      query += ` AND (LOWER(TRIM(categoria_normalizzata)) = LOWER(TRIM($${paramIndex})) OR LOWER(TRIM(sottocategoria_normalizzata)) = LOWER(TRIM($${paramIndex})) OR (categoria_normalizzata IS NULL AND LOWER(TRIM(categoria)) = LOWER(TRIM($${paramIndex}))))`;
-      queryParams.push(typeof categoria === 'string' && categoria.trim().toLowerCase() === 'la scena dei ragazzi' ? 'Teatro ragazzi' : categoria);
-      paramIndex++;
-    }
-
     if (nome && typeof nome === 'string' && nome.trim() !== '') {
       query += ` AND (titolo ILIKE $${paramIndex} OR descrizione ILIKE $${paramIndex})`;
       queryParams.push(`%${nome.trim()}%`);
@@ -124,6 +118,21 @@ router.get('/search', async (req, res) => {
     }
 
 
+    if (typeof req.query.citta === 'string' && req.query.citta.trim()) {
+      query += ` AND LOWER(TRIM(citta)) = LOWER(TRIM($${paramIndex++}))`;
+      queryParams.push(req.query.citta.trim());
+    }
+    const facetsEnabled = req.query.facets === '1';
+    const facetQuery = query;
+    const facetParams = [...queryParams];
+    if (categoria && categoria !== 'all' && categoria !== 'Tutti') {
+      query += ` AND (LOWER(TRIM(categoria_normalizzata)) = LOWER(TRIM($${paramIndex})) OR LOWER(TRIM(sottocategoria_normalizzata)) = LOWER(TRIM($${paramIndex})) OR (categoria_normalizzata IS NULL AND LOWER(TRIM(categoria)) = LOWER(TRIM($${paramIndex}))))`;
+      queryParams.push(typeof categoria === 'string' && categoria.trim().toLowerCase() === 'la scena dei ragazzi' ? 'Teatro ragazzi' : categoria);
+      paramIndex++;
+    }
+
+    const totalQuery = query;
+    const totalParams = [...queryParams];
 const rankingEnabled =
   process.env.EVENT_COVER_QUALITY_RANKING_ENABLED === 'true';
 
@@ -131,6 +140,8 @@ const requestedOrder = req.query.ordine;
 const diverseHome = requestedOrder === "home" || requestedOrder === "in_evidenza";
 
 if (diverseHome) query += " AND NULLIF(TRIM(immagine_url), '') IS NOT NULL AND POSITION('images.unsplash.com/photo-1492684223066-81342ee5ff30' IN immagine_url)=0";
+const countQuery = diverseHome ? query : totalQuery;
+
 
 if (rankingEnabled) {
   const hasTextSearch =
@@ -425,6 +436,29 @@ query += `
     console.log("🛠️ [API /events/search] Query SQL generata:\n", query);
     console.log("📦 [API /events/search] Parametri passati alla query:", queryParams);
 
+    let paginationMeta = {};
+    if (facetsEnabled) {
+      const { rows: totals } = await client.query(`SELECT COUNT(*)::int AS total FROM (${countQuery}) AS counted`, totalParams);
+      const { rows: facets } = await client.query(`
+        SELECT COALESCE(NULLIF(TRIM(categoria_normalizzata), ''), NULLIF(TRIM(categoria), ''), 'Altro') AS categoria,
+               NULLIF(TRIM(sottocategoria_normalizzata), '') AS sottocategoria,
+               COUNT(*)::int AS count
+        FROM (${facetQuery}) AS filtered
+        GROUP BY 1, 2`, facetParams);
+      const category_counts = Object.create(null);
+      const subcategory_counts = Object.create(null);
+      for (const f of facets) {
+        category_counts[f.categoria] = (category_counts[f.categoria] || 0) + f.count;
+        if (f.sottocategoria) {
+          const group = subcategory_counts[f.categoria] ||= Object.create(null);
+          group[f.sottocategoria] = f.count;
+        }
+      }
+      const total = totals[0].total;
+      paginationMeta = { total, limit: limite, offset, page: Math.floor(offset / limite) + 1,
+        total_pages: Math.ceil(total / limite), category_counts, subcategory_counts,
+        catalog_total: facets.reduce((sum, f) => sum + f.count, 0) };
+    }
     const { rows } = await client.query(query, queryParams);
 
     console.log(`✅ [API /events/search] Risultati trovati dal DB: ${rows.length}`);
@@ -432,6 +466,7 @@ query += `
     return res.status(200).json({
       success: true,
       count: Math.min(rows.length, limite),
+      ...paginationMeta,
       data: rows.slice(0, limite),
       ...(paginata && { next_offset: rows.length > limite ? offset + limite : null }),
     });

@@ -388,6 +388,19 @@ router.patch('/sources/:id', handle(async (req, res) => {
     req.body?.estrazione_immagini_abilitata ??
     req.body?.ricerca_abilitata;
 
+  const discovery_abilitata = req.body?.discovery_abilitata;
+  const estrazione_eventi_abilitata = req.body?.estrazione_eventi_abilitata;
+
+  if (
+    (discovery_abilitata != null && typeof discovery_abilitata !== 'boolean') ||
+    (estrazione_eventi_abilitata != null && typeof estrazione_eventi_abilitata !== 'boolean')
+  ) {
+    return res.status(400).json({
+      success: false,
+      error: 'Permessi fonte non validi'
+    });
+  }
+
   if (
     typeof estrazione_immagini_abilitata !== 'boolean' ||
     typeof download_abilitato !== 'boolean' ||
@@ -473,6 +486,8 @@ router.patch('/sources/:id', handle(async (req, res) => {
   const { rows } = await pool.query(`
     UPDATE public.event_image_sources
     SET
+      discovery_abilitata = COALESCE($8::boolean, discovery_abilitata),
+      estrazione_eventi_abilitata = COALESCE($9::boolean, estrazione_eventi_abilitata),
       estrazione_immagini_abilitata = $2,
       download_abilitato = $3,
       pubblicazione_automatica = $4,
@@ -491,7 +506,9 @@ router.patch('/sources/:id', handle(async (req, res) => {
     pubblicazione_automatica,
     condizioni_utilizzo?.trim() || null,
     licenza?.trim() || null,
-    diritti_verificati === true
+    diritti_verificati === true,
+    discovery_abilitata ?? null,
+    estrazione_eventi_abilitata ?? null
   ]);
 
   if (!rows.length) {

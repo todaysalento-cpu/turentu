@@ -1145,7 +1145,7 @@ export async function processaProposteDinamicheV2() {
     const { rows: rawRequests } = await client.query(`
       SELECT r.*
       FROM richieste_pop_bus r
-      WHERE r.stato='in_attesa' AND r.stato_territoriale='validato'
+      WHERE r.stato='in_attesa' AND public.popbus_punti_operativi(r)
         AND r.start_datetime>NOW()
         AND r.corsa_id IS NULL
         AND ($1::int IS NULL OR r.id=$1::int)

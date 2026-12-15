@@ -14,7 +14,7 @@ CREATE EXTENSION postgis;
 CREATE TABLE pixel_fermate_tratte(fermata_id bigint,stato text);
 CREATE TABLE pagamenti(stripe_payment_intent text);
 CREATE TABLE popbus_attivazione_richieste(richiesta_id bigint, attiva boolean);
-CREATE TABLE eventi(id bigint,stato text,data_inizio timestamptz,data_fine timestamptz);
+CREATE TABLE eventi(id integer primary key,stato text,data_inizio timestamptz,data_fine timestamptz);
 CREATE TABLE utente(id int primary key);
 INSERT INTO utente VALUES(1);
 CREATE TABLE nodi_territoriali(id bigint primary key,attivo boolean,evento_id bigint);
@@ -31,7 +31,22 @@ CREATE TABLE richieste_pop_bus(id serial,corsa_id bigint,evento_id integer,clien
  posti_richiesti int,stato text,start_node_id bigint,end_node_id bigint,classe text,origine_address text,destinazione_address text,
  prezzo numeric,payment_intent_id text,request_id uuid,origine_nodo_territoriale_id bigint,destinazione_nodo_territoriale_id bigint,
  origine_fermata_id bigint,destinazione_fermata_id bigint,scadenza_conferma_ore int,conferma_entro timestamptz,
- prezzo_massimo_autorizzato numeric,origine_richiesta jsonb,ar_group_id uuid,ar_tratta text,ar_vincolata boolean);
+ prezzo_massimo_autorizzato numeric,origine_richiesta jsonb,ar_group_id uuid,ar_tratta text,ar_vincolata boolean NOT NULL DEFAULT false);
+INSERT INTO eventi VALUES(117,'approvato',now()+interval '112 hours',now()+interval '113 hours');
+ALTER TABLE pixel_fermate ADD UNIQUE(id,nodo_territoriale_id);
+ALTER TABLE richieste_pop_bus
+ ADD CHECK (classe IN ('SAVER','STANDARD','EXPRESS')),
+ ADD CHECK (stato IN ('in_attesa','convertita','scaduta','annullata','in_lavorazione')),
+ ADD CHECK ((origine_fermata_id IS NULL)=(destinazione_fermata_id IS NULL)),
+ ADD CHECK (origine_fermata_id<>destinazione_fermata_id),
+ ADD CHECK ((origine_fermata_id IS NULL OR origine_nodo_territoriale_id IS NOT NULL) AND (destinazione_fermata_id IS NULL OR destinazione_nodo_territoriale_id IS NOT NULL)),
+ ADD CHECK ((NOT ar_vincolata AND ar_group_id IS NULL AND ar_tratta IS NULL) OR (ar_vincolata AND ar_group_id IS NOT NULL AND ar_tratta IN ('andata','ritorno'))),
+ ADD FOREIGN KEY (cliente_id) REFERENCES utente(id),
+ ADD FOREIGN KEY (evento_id) REFERENCES eventi(id) ON DELETE RESTRICT,
+ ADD FOREIGN KEY (start_node_id) REFERENCES nodi_territoriali(id),
+ ADD FOREIGN KEY (end_node_id) REFERENCES nodi_territoriali(id),
+ ADD FOREIGN KEY (origine_fermata_id,origine_nodo_territoriale_id) REFERENCES pixel_fermate(id,nodo_territoriale_id),
+ ADD FOREIGN KEY (destinazione_fermata_id,destinazione_nodo_territoriale_id) REFERENCES pixel_fermate(id,nodo_territoriale_id);
 CREATE TABLE ar_gruppi(id uuid,cliente_id int,stato text,expires_at timestamptz,andata_tipo text,ritorno_tipo text,
  prezzo_andata_cents int,prezzo_ritorno_cents int,payment_intent_andata text,payment_intent_ritorno text,popbus_checkout jsonb);
 CREATE TABLE pending(id serial,veicolo_id int,cliente_id int,start_datetime timestamptz,posti_richiesti int,tipo_corsa text,
@@ -41,7 +56,9 @@ CREATE TABLE pending(id serial,veicolo_id int,cliente_id int,start_datetime time
  base_condivisa_riempimento numeric,percentuale_condivisa_riempimento numeric);
 CREATE TABLE veicolo(id int,driver_id int);
 `);
+await db.exec(readFileSync(new URL('../migrations/004_popbus_confirmation_deadline.sql',import.meta.url),'utf8'));
 await db.exec(readFileSync(new URL('../migrations/065_popbus_territorio.sql',import.meta.url),'utf8'));
+await db.exec(readFileSync(new URL('../migrations/066_popbus_verifica_corrente.sql',import.meta.url),'utf8'));
 await db.exec(readFileSync(new URL('../scripts/preflight-popbus-065.sql',import.meta.url),'utf8'));
 await db.exec(readFileSync(new URL('../scripts/audit-l1.sql',import.meta.url),'utf8'));
 process.env.POPBUS_L1_PAIRS='11>22,11>33,33>11';
@@ -159,7 +176,7 @@ const rid=response.data.pending[0].id;
 const pool={connect:async()=>client};
 await assert.rejects(db.query('INSERT INTO popbus_attivazione_richieste VALUES($1,true)',[rid]),/NON_VALIDATO/);
 await assert.rejects(db.exec("INSERT INTO pagamenti VALUES('sim7')"),/NON_VALIDATO/);
-await assert.rejects(db.query("UPDATE richieste_pop_bus SET stato='convertita' WHERE id=$1",[rid]),/guard/);
+await assert.rejects(db.query("UPDATE richieste_pop_bus SET stato='convertita' WHERE id=$1",[rid]),/guard|PUNTI_NON_OPERATIVI/);
 assert.equal(await verificaTerritorio(pool,stripe,rid),'in_attesa');
 await db.exec("UPDATE pixel_fermate SET verificata=true,nome='Modificata' WHERE id=11");
 assert.equal(await verificaTerritorio(pool,stripe,rid),'in_attesa');
@@ -174,8 +191,11 @@ await db.exec("UPDATE pixel_fermate SET verificata=false");
 const both=await send(provisional(12));
 assert.equal(both.data.stato_territoriale,'provvisorio');
 const expired=both.data.pending[0].id;
-await db.query("UPDATE richieste_pop_bus SET conferma_entro=now()-interval '1 minute' WHERE id=$1",[expired]);
+await assert.rejects(db.query("UPDATE richieste_pop_bus SET conferma_entro=now()-interval '1 minute' WHERE id=$1",[expired]),/non puo essere modificata/);
+const realNow=Date.now;
+Date.now=()=>realNow()+120*3600000;
 assert.equal(await verificaTerritorio(pool,stripe,expired),'scaduto');
+Date.now=realNow;
 assert.equal(payments.get('sim8').status,'canceled');
 console.log('PASS doppio provvisorio e annullamento preautorizzazione scaduta');
 const mixed={...ar,tratte:ar.tratte.map((l,i)=>({...l,punti_da_confermare:true,slot:{...l.slot,start_datetime:timed(15+i*4)}}))};
@@ -185,8 +205,27 @@ const [group2]=(await db.query('SELECT * FROM ar_gruppi WHERE id=$1',[resAr.data
 await publish(client,group2,group2.id);
 const [firstLeg]=(await db.query('SELECT id FROM richieste_pop_bus WHERE ar_group_id=$1',[group2.id])).rows;
 assert.equal(await verificaTerritorio(pool,stripe,firstLeg.id),'in_attesa');
-await db.exec("UPDATE pixel_fermate SET verificata=true; INSERT INTO eventi VALUES(117,'approvato',now()+interval '112 hours',now()+interval '113 hours')");
+await db.exec("UPDATE pixel_fermate SET verificata=true");
 assert.equal(await verificaTerritorio(pool,stripe,firstLeg.id),'validato');
 assert.equal((await db.query("SELECT id FROM richieste_pop_bus WHERE ar_group_id=$1 AND stato_territoriale='validato'",[group2.id])).rows.length,2);
 console.log('PASS evento A/R provvisorio, due preautorizzazioni e sblocco atomico');
+await db.exec(`
+ INSERT INTO nodi_territoriali VALUES(8,true,null),(7,true,null);
+ INSERT INTO pixel_fermate VALUES
+ (16,8,'Tricase',ST_Point(18.35,39.93,4326),true,false,'{L3}'),
+ (17,7,'Lecce',ST_Point(18.16,40.34,4326),true,false,'{L3}');
+ INSERT INTO richieste_pop_bus(id,stato,origine_fermata_id,destinazione_fermata_id,
+ origine_nodo_territoriale_id,destinazione_nodo_territoriale_id,payment_intent_id)
+ VALUES(1200,'in_attesa',16,17,8,7,'simlegacy');
+`);
+const eligible=async()=> (await db.query('SELECT public.popbus_punti_operativi(r) AS ok FROM richieste_pop_bus r WHERE id=1200')).rows[0].ok;
+assert.equal(await eligible(),false);
+await assert.rejects(db.exec("UPDATE richieste_pop_bus SET stato='in_lavorazione' WHERE id=1200"),/PUNTI_NON_OPERATIVI/);
+await assert.rejects(db.exec("INSERT INTO popbus_attivazione_richieste VALUES(1200,true)"),/PUNTI_NON_OPERATIVI/);
+await assert.rejects(db.exec("INSERT INTO pagamenti VALUES('simlegacy')"),/PUNTI_NON_OPERATIVI/);
+await db.exec('UPDATE pixel_fermate SET verificata=true WHERE id IN (16,17)');
+assert.equal(await eligible(),false);
+await db.exec("UPDATE pixel_fermate SET livelli_catalogo='{L1}' WHERE id IN (16,17)");
+assert.equal(await eligible(),true);
+console.log('PASS scenario 1200, blocchi operativi e controllo positivo L1');
 await db.close();

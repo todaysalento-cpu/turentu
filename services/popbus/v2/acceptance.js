@@ -458,7 +458,7 @@ async function convertiAttivazioneInterna(client, offertaId, autistaId, sceltaCo
   const { rows: requests } = await client.query(
     `
     SELECT
-      r.*,
+      r.*, public.popbus_punti_operativi(r) AS punti_operativi,
       ar.indice_salita,
       ar.indice_discesa
     FROM richieste_pop_bus r
@@ -472,7 +472,7 @@ async function convertiAttivazioneInterna(client, offertaId, autistaId, sceltaCo
     [a.id]
   );
 
-  if (requests.some(r => r.stato_territoriale !== 'validato')) {
+  if (requests.some(r => r.punti_operativi !== true)) {
     throw new Error('POPBUS_TERRITORIO_NON_VALIDATO');
   }
   for (const r of requests) {

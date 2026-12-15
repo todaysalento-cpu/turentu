@@ -23,7 +23,7 @@ export async function cercaL1({pool, origine, destinazione, distanzaKm, partenza
         AND (ST_X(f.posizione::geometry)<>0 OR ST_Y(f.posizione::geometry)<>0) AND f.google_place_id IS NULL
         AND NOT EXISTS (SELECT FROM public.pixel_fermate_test_metadata t WHERE t.fermata_id=f.id)
         AND NOT EXISTS (SELECT FROM public.pixel_fermate_fonti ff WHERE ff.fermata_id=f.id AND ff.stato_verifica='non_ammessa')
-        AND ($1::text[] IS NOT NULL OR NOT EXISTS (SELECT FROM public.pixel_fermate_tratte t WHERE t.fermata_id=f.id))
+        AND NOT EXISTS (SELECT FROM public.pixel_fermate_tratte t WHERE t.fermata_id=f.id)
         AND (to_jsonb(f)->'livelli_catalogo' = '["L1"]'::jsonb OR
              (n.evento_id IS NOT NULL AND COALESCE(to_jsonb(f)->>'livelli_catalogo','[]')='[]'))
     )

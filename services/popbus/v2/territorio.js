@@ -1,13 +1,18 @@
+import { dynamicL1 } from '../../search/popbus-l1.js';
 import { validatePixelStops } from '../../pixel/pixel.validation.service.js';
 
 // Authorizations never move to a different stop. A changed point requires a new checkout.
 export async function sameStops(client, r) {
   const snapshot = r.territorio_snapshot;
   if (!snapshot?.salita || !snapshot.discesa) return false;
-  const event = r.origine_richiesta?.evento_id;
+  const event = r.evento_id ?? r.origine_richiesta?.evento_id;
   const direction = r.origine_richiesta?.evento_tratta;
   const key = r.origine_fermata_id + '>' + r.destinazione_fermata_id;
-  if (!process.env.POPBUS_L1_PAIRS?.split(',').some(p=>p.trim()===key)) return false;
+  if (dynamicL1()) {
+    const linked = await client.query('SELECT 1 FROM public.pixel_fermate_tratte WHERE fermata_id=ANY($1::bigint[]) LIMIT 1',
+      [[r.origine_fermata_id,r.destinazione_fermata_id]]);
+    if (linked.rows.length) return false;
+  } else if (!process.env.POPBUS_L1_PAIRS?.split(',').some(p=>p.trim()===key)) return false;
   if (event) {
     const node = direction==='ritorno' ? r.origine_nodo_territoriale_id : r.destinazione_nodo_territoriale_id;
     const match = await client.query(`SELECT 1 FROM public.eventi e JOIN public.nodi_territoriali n ON n.evento_id=e.id

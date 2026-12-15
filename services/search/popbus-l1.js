@@ -3,7 +3,8 @@ import { generaCoppieFermatePopbus } from './popbus-fermate-alternative.service.
 import { classePercorrenza, QUALITA_PERCORRENZA } from '../popbus/v2/model.js';
 
 // Directed stop IDs, never node IDs. Empty configuration keeps the previous catalog.
-export const l1Enabled = () => Boolean(process.env.POPBUS_L1_PAIRS?.trim());
+export const dynamicL1 = () => process.env.POPBUS_L1_DYNAMIC === '1' && !process.env.POPBUS_L1_PAIRS?.trim();
+export const l1Enabled = () => dynamicL1() || Boolean(process.env.POPBUS_L1_PAIRS?.trim());
 
 export async function cercaL1({pool, origine, destinazione, distanzaKm, partenza,
   eventoId = null, verso = 'andata', route, puntiDaConfermare = false}) {
@@ -11,7 +12,7 @@ export async function cercaL1({pool, origine, destinazione, distanzaKm, partenza
       !['andata','ritorno'].includes(verso)) return [];
   const provisional = puntiDaConfermare === true && process.env.POPBUS_PUNTI_PROVVISORI === '1';
   const pairs = [...new Set((process.env.POPBUS_L1_PAIRS || '').split(',').map(p => p.trim()))];
-  if (!pairs.every(p => /^[1-9]\d{0,17}>[1-9]\d{0,17}$/.test(p))) return [];
+  if (!dynamicL1() && !pairs.every(p => /^[1-9]\d{0,17}>[1-9]\d{0,17}$/.test(p))) return [];
   const {rows} = await pool.query(`
     WITH stops AS (
       SELECT f.id, n.id AS nodo, n.evento_id, f.posizione
@@ -20,18 +21,23 @@ export async function cercaL1({pool, origine, destinazione, distanzaKm, partenza
         AND f.nome !~* '^[[:space:]]*(\\[TEST PIXEL\\]|TEST PIXEL)'
         AND NOT ST_IsEmpty(f.posizione::geometry)
         AND (ST_X(f.posizione::geometry)<>0 OR ST_Y(f.posizione::geometry)<>0) AND f.google_place_id IS NULL
+        AND NOT EXISTS (SELECT FROM public.pixel_fermate_test_metadata t WHERE t.fermata_id=f.id)
+        AND NOT EXISTS (SELECT FROM public.pixel_fermate_fonti ff WHERE ff.fermata_id=f.id AND ff.stato_verifica='non_ammessa')
+        AND ($1::text[] IS NOT NULL OR NOT EXISTS (SELECT FROM public.pixel_fermate_tratte t WHERE t.fermata_id=f.id))
         AND (to_jsonb(f)->'livelli_catalogo' = '["L1"]'::jsonb OR
              (n.evento_id IS NOT NULL AND COALESCE(to_jsonb(f)->>'livelli_catalogo','[]')='[]'))
     )
     SELECT a.id AS salita,b.id AS discesa,a.nodo AS origine,b.nodo AS destinazione
-    FROM unnest($1::text[]) p
-    JOIN stops a ON a.id=split_part(p,'>',1)::bigint
-    JOIN stops b ON b.id=split_part(p,'>',2)::bigint
-    WHERE a.nodo<>b.nodo AND a.evento_id IS NOT DISTINCT FROM $2::bigint
+    FROM stops a CROSS JOIN stops b
+    WHERE a.nodo<>b.nodo
+      AND ($1::text[] IS NULL OR (a.id::text || '>' || b.id::text)=ANY($1::text[]))
+      AND a.evento_id IS NOT DISTINCT FROM $2::bigint
       AND b.evento_id IS NOT DISTINCT FROM $3::bigint
       AND ST_DWithin(a.posizione::geography,ST_SetSRID(ST_Point($4,$5),4326)::geography,1500)
       AND ST_DWithin(b.posizione::geography,ST_SetSRID(ST_Point($6,$7),4326)::geography,1500)
-    ORDER BY a.id,b.id LIMIT 8`, [pairs, verso==='ritorno'?eventoId:null,
+    ORDER BY ST_Distance(a.posizione::geography,ST_SetSRID(ST_Point($4,$5),4326)::geography)
+           + ST_Distance(b.posizione::geography,ST_SetSRID(ST_Point($6,$7),4326)::geography),
+             a.id,b.id LIMIT 8`, [dynamicL1()?null:pairs, verso==='ritorno'?eventoId:null,
       verso==='andata'?eventoId:null, origine.lon, origine.lat, destinazione.lon, destinazione.lat, provisional]);
   const result = [];
   for (const r of rows) {

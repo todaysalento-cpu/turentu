@@ -11,6 +11,7 @@ import { resolveConfirmationDeadline } from '../services/popbus/v2/confirmation-
 const db = new PGlite({extensions:{postgis}});
 await db.exec(`
 CREATE EXTENSION postgis;
+CREATE TABLE pixel_fermate_tratte(fermata_id bigint,stato text);
 CREATE TABLE pagamenti(stripe_payment_intent text);
 CREATE TABLE popbus_attivazione_richieste(richiesta_id bigint, attiva boolean);
 CREATE TABLE eventi(id bigint,stato text,data_inizio timestamptz,data_fine timestamptz);
@@ -26,7 +27,7 @@ INSERT INTO pixel_fermate VALUES
  (33,3,'Via del Mare simulata',ST_Point(18.2089769,40.365118,4326),true,true,'{}');
 CREATE TABLE pixel_fermate_test_metadata(fermata_id bigint);
 CREATE TABLE pixel_fermate_fonti(fermata_id bigint,stato_verifica text);
-CREATE TABLE richieste_pop_bus(id serial,corsa_id bigint,cliente_id int,origine geometry,destinazione geometry,start_datetime timestamptz,
+CREATE TABLE richieste_pop_bus(id serial,corsa_id bigint,evento_id integer,cliente_id int,origine geometry,destinazione geometry,start_datetime timestamptz,
  posti_richiesti int,stato text,start_node_id bigint,end_node_id bigint,classe text,origine_address text,destinazione_address text,
  prezzo numeric,payment_intent_id text,request_id uuid,origine_nodo_territoriale_id bigint,destinazione_nodo_territoriale_id bigint,
  origine_fermata_id bigint,destinazione_fermata_id bigint,scadenza_conferma_ore int,conferma_entro timestamptz,
@@ -41,6 +42,7 @@ CREATE TABLE pending(id serial,veicolo_id int,cliente_id int,start_datetime time
 CREATE TABLE veicolo(id int,driver_id int);
 `);
 await db.exec(readFileSync(new URL('../migrations/065_popbus_territorio.sql',import.meta.url),'utf8'));
+await db.exec(readFileSync(new URL('../scripts/preflight-popbus-065.sql',import.meta.url),'utf8'));
 await db.exec(readFileSync(new URL('../scripts/audit-l1.sql',import.meta.url),'utf8'));
 process.env.POPBUS_L1_PAIRS='11>22,11>33,33>11';
 const a={lat:40.174,lon:18.169}, b={lat:40.345681,lon:18.165722}, e={lat:40.365118,lon:18.2089769};
@@ -106,6 +108,8 @@ assert.equal((await send({...body,slots:[event],destinazione_fermata_id:33})).co
 const rows=(await db.query('SELECT * FROM richieste_pop_bus ORDER BY id')).rows;
 assert.deepEqual(rows.map(x=>[x.origine_fermata_id,x.destinazione_fermata_id,x.stato]),[[11,22,'in_attesa'],[11,33,'in_attesa']]);
 assert.equal(rows[1].origine_richiesta.evento_id,117);
+assert.equal(rows[1].evento_id,117);
+assert.equal(rows[0].evento_id,null);
 console.log('PASS singola, evento, persistenza, selezione errata e retry');
 for(const type of ['privata','condivisa']){
  assert.equal((await send({type,prezzo:12,slots:[{...slot,id:'priv_1'}]})).code,200);
@@ -123,10 +127,18 @@ await publish(client,group,group.id);
 const legs=(await db.query('SELECT * FROM richieste_pop_bus WHERE ar_vincolata ORDER BY id')).rows;
 assert.deepEqual(legs.map(x=>[x.ar_tratta,x.origine_fermata_id,x.destinazione_fermata_id,x.stato]),
  [['andata',11,33,'in_attesa'],['ritorno',33,11,'in_attesa']]);
-assert.ok(legs.every(x=>x.origine_richiesta.evento_id===117));
+assert.ok(legs.every(x=>x.origine_richiesta.evento_id===117 && x.evento_id===117));
 assert.deepEqual(legs.map(x=>x.start_datetime.toISOString()),ar.tratte.map(x=>x.slot.start_datetime));
 console.log('PASS evento A/R simulato, orari, retry e finalizzazione locale');
 
+process.env.POPBUS_L1_DYNAMIC='1';
+assert.deepEqual(await search({origine:b,destinazione:a}),[]);
+delete process.env.POPBUS_L1_PAIRS;
+assert.equal((await search({origine:b,destinazione:a})).length,1);
+await db.exec("INSERT INTO pixel_fermate_tratte VALUES(11,'collaudo')");
+assert.deepEqual(await search(),[]);
+await db.exec('DELETE FROM pixel_fermate_tratte');
+console.log('PASS L1 dinamico, precedenza elenco manuale, esclusione vincoli direzionali, evento_id');
 process.env.POPBUS_PUNTI_PROVVISORI='1';
 await db.exec("UPDATE pixel_fermate SET verificata=false WHERE id=11");
 assert.deepEqual(await search(),[]);

@@ -285,13 +285,13 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
           cliente_id, origine, destinazione, start_datetime, posti_richiesti, stato,
           start_node_id, end_node_id, classe, origine_address, destinazione_address, prezzo, payment_intent_id, request_id,
            origine_nodo_territoriale_id, destinazione_nodo_territoriale_id, origine_fermata_id, destinazione_fermata_id, scadenza_conferma_ore, conferma_entro, prezzo_massimo_autorizzato,
-           origine_richiesta, stato_territoriale, territorio_snapshot
+           origine_richiesta, stato_territoriale, territorio_snapshot, evento_id
         )
          VALUES (
           $1,
           ST_SetSRID(ST_MakePoint($2,$3),4326),
           ST_SetSRID(ST_MakePoint($4,$5),4326),
-          $6, $7, 'in_attesa', $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23::jsonb, $24, $25::jsonb
+          $6, $7, 'in_attesa', $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23::jsonb, $24, $25::jsonb, $26
         ) RETURNING *`,
         [
           clienteId,
@@ -320,7 +320,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
             ...(pixelValidated.raccolta_google && { raccolta_google: true })
           }) : null,
           pixelValidated.stato_territoriale ?? 'validato',
-          pixelValidated.stato_territoriale && pixelValidated.stato_territoriale !== 'validato' ? snapshotTerritorio(pixelValidated) : null
+          pixelValidated.stato_territoriale && pixelValidated.stato_territoriale !== 'validato' ? snapshotTerritorio(pixelValidated) : null, quotation.evento_id ?? null
         ]
       );
 
@@ -937,9 +937,9 @@ async function publishPopbusAr(client, group, groupId) {
         start_node_id, end_node_id, classe, origine_address, destinazione_address, prezzo,
         payment_intent_id, request_id, origine_nodo_territoriale_id, destinazione_nodo_territoriale_id,
         origine_fermata_id, destinazione_fermata_id, scadenza_conferma_ore, conferma_entro,
-        prezzo_massimo_autorizzato, ar_group_id, ar_tratta, ar_vincolata, origine_richiesta, stato_territoriale, territorio_snapshot)
+        prezzo_massimo_autorizzato, ar_group_id, ar_tratta, ar_vincolata, origine_richiesta, stato_territoriale, territorio_snapshot, evento_id)
        VALUES ($1, ST_SetSRID(ST_MakePoint($2,$3),4326), ST_SetSRID(ST_MakePoint($4,$5),4326),
-        $6,$7,'in_attesa',$8,$9,$10,$11,$12,$13,$14,$15,$8,$9,$16,$17,$18,$19,$13,$20,$21,TRUE,$22::jsonb,$23,$24::jsonb)`,
+        $6,$7,'in_attesa',$8,$9,$10,$11,$12,$13,$14,$15,$8,$9,$16,$17,$18,$19,$13,$20,$21,TRUE,$22::jsonb,$23,$24::jsonb,$25)`,
       [group.cliente_id, pickup.lon, pickup.lat, dropoff.lon, dropoff.lat, leg.when, leg.count,
         pixel.origine_nodo_territoriale_id, pixel.destinazione_nodo_territoriale_id, leg.classe,
         pixel.fermate_catalogo?.salita.nome ?? pixel.raccolta_popbus?.nome ?? pickup.indirizzo,
@@ -948,7 +948,7 @@ async function publishPopbusAr(client, group, groupId) {
         deadline.hours, deadline.deadline, groupId, leg.ar_tratta,
         leg.evento_id ? JSON.stringify({evento_id:leg.evento_id, evento_tratta:leg.ar_tratta}) : null,
         blocked ? (pixel.stato_territoriale === 'provvisorio' ? 'provvisorio' : 'parziale') : 'validato',
-        blocked ? snapshotTerritorio(pixel) : null]
+        blocked ? snapshotTerritorio(pixel) : null, leg.evento_id ?? null]
     );
   }
   await client.query('UPDATE public.ar_gruppi SET expires_at = $2, popbus_checkout = NULL WHERE id = $1',

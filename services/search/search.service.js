@@ -1,3 +1,4 @@
+import { cercaLivelli, livelliAttivi } from './popbus-livelli.js';
 import { cercaL1, l1Enabled } from './popbus-l1.js';
 import * as turf from '@turf/turf';
 import { createHash } from 'node:crypto';
@@ -392,7 +393,7 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
                 destLon = Number(ev.lng);
             }
             nodoEvento = ev.nodo_id;
-            if (!nodoEvento && !l1Enabled()) {
+            if (!nodoEvento && !l1Enabled() && !(livelliAttivi() && richiesta.livelli_v3 === true)) {
                 try {
                     const created = await pool.query(`
                         SELECT id FROM nodi_territoriali
@@ -420,7 +421,7 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
             }
 
             console.log(
-                `ÐYZY‹÷? [SearchEngine] Evento [ID: ${richiesta.evento_id}] -> Dest: ${destLat},${destLon} | Inizio: ${ev.data_inizio}`
+                `ÐYZY‹÷? [SearchEngine] Evento [ID: ${richiesta.evento_id}] | Inizio: ${ev.data_inizio}`
             );
         }
     }
@@ -436,7 +437,7 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
     );
 
     console.log(
-        `ÐY"? [SearchEngine] Analisi tratta ${lat},${lon} -> ${destLat},${destLon} (Immediata: ${isImmediata})`
+        `ÐY"? [SearchEngine] Analisi tratta (Immediata: ${isImmediata})`
     );
 
     const info = await getDurataDistanza(
@@ -1054,18 +1055,23 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
             pixel_stato: 'non_verificato'
         };
         let coppieCatalogo = [];
-        const strictL1 = l1Enabled();
+        const usaLivelli = livelliAttivi() && richiesta.livelli_v3 === true && richiesta.punti_da_confermare === true;
+        const strictL1 = l1Enabled() || usaLivelli;
         if (strictL1) {
             try {
-                coppieCatalogo = await cercaL1({
+                const params = {
                     pool, origine: {lat, lon}, destinazione: {lat:destLat, lon:destLon},
                     distanzaKm: info.distanzaKm, partenza: orarioAndataUtente,
                     eventoId: richiesta.evento_id ?? null, verso: versoEvento, puntiDaConfermare: richiesta.punti_da_confermare
-                });
+                };
+                coppieCatalogo = l1Enabled() ? await cercaL1(params) : [];
+                if (!coppieCatalogo.length && usaLivelli) {
+                    coppieCatalogo = await cercaLivelli(params);
+                }
                 if (richiesta.evento_id) {
                     coppieCatalogo = coppieCatalogo.filter(pair => versoEvento === 'ritorno'
                         ? orarioEventoRitorno && orarioAndataUtente >= orarioEventoRitorno
-                        : +orarioAndataUtente + pair.durata_tratta_minuti * 60000 <= +orarioEventoAndata);
+                        : +orarioAndataUtente + (pair.durata_totale_minuti ?? pair.durata_tratta_minuti) * 60000 <= +orarioEventoAndata);
                 }
             } catch (error) {
                 coppieCatalogo = [];
@@ -1324,6 +1330,7 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
                 const { salita, discesa } = pair;
                 const key = createHash('sha256').update(JSON.stringify([
                     identitaFermata(salita), identitaFermata(discesa),
+                    ...(pair.livello ? [pair.livello, richiesta.evento_id, versoEvento, salita.nome, discesa.nome] : []),
                     ...(strictL1 ? [pair.stato_territoriale, salita.verificata, discesa.verificata] : [])
                 ])).digest('hex').slice(0, 16);
                 risultatiFinali.push({
@@ -1333,7 +1340,9 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
                     destinazione_nodo_territoriale_id: discesa.nodo_territoriale_id,
                     fermate_pixel_popbus: { salita, discesa },
                     fermate_catalogo_prenotabili: true,
-                    l1_selezione: strictL1, stato_territoriale: pair.stato_territoriale,
+                    ...(pair.livello && { livello_popbus:pair.livello, fermate_selezionabili:null,
+                        pixel_fermate_disponibili:Boolean(salita.fermata_id && discesa.fermata_id),pixel_stato:'punti_proposti' }),
+                    l1_selezione: strictL1 && !pair.livello, stato_territoriale: pair.stato_territoriale,
                     ...(richiesta.evento_id && { evento_id: richiesta.evento_id, evento_tratta: versoEvento }),
                     tratta_catalogo_km: pair.distanza_tratta_km,
                     tratta_catalogo_minuti: pair.durata_tratta_minuti,

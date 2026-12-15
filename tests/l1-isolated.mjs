@@ -1,3 +1,4 @@
+import { cercaLivelli } from '../services/search/popbus-livelli.js';
 import { PGlite } from '@electric-sql/pglite';
 import { postgis } from '@electric-sql/pglite-postgis';
 import { readFileSync } from 'node:fs';
@@ -93,10 +94,11 @@ const client={query:db.query.bind(db),release(){}};
 const id='virtual_pop_catalogo_1234567890abcdef_standard';
 async function quote(r) {
  const base={origine:r.coord,destinazione:r.coordDest,posti_richiesti:1,start_datetime:r.start_datetime,prezzo:12};
- const [pair]=await search({origine:r.coord,destinazione:r.coordDest,eventoId:r.evento_id,verso:r.evento_tratta,puntiDaConfermare:r.punti_da_confermare});
+ const [pair]=r.livelli_v3 ? await cercaLivelli({...options,distanzaKm:55,route:simRoute(55),
+ origine:r.coord,destinazione:r.coordDest,eventoId:r.evento_id,verso:r.evento_tratta}) : await search({origine:r.coord,destinazione:r.coordDest,eventoId:r.evento_id,verso:r.evento_tratta,puntiDaConfermare:r.punti_da_confermare});
  const priv={...base,id:'priv_1',tipo:'privata',veicolo_id:1,distanzaKm:24,durata_minuti:30};
  return !pair?[priv]:[priv,{...base,id,tipo:'pop-bus',evento_id:r.evento_id,evento_tratta:r.evento_tratta,
- stato_territoriale:pair.stato_territoriale,l1_selezione:true,fermate_catalogo_prenotabili:true,fermate_pixel_popbus:pair,origine_nodo_territoriale_id:pair.salita.nodo_territoriale_id,
+ livello_popbus:pair.livello,stato_territoriale:pair.stato_territoriale,l1_selezione:!pair.livello,fermate_catalogo_prenotabili:true,fermate_pixel_popbus:pair,origine_nodo_territoriale_id:pair.salita.nodo_territoriale_id,
  destinazione_nodo_territoriale_id:pair.discesa.nodo_territoriale_id}];
 }
 const noop=()=>{};
@@ -228,4 +230,68 @@ assert.equal(await eligible(),false);
 await db.exec("UPDATE pixel_fermate SET livelli_catalogo='{L1}' WHERE id IN (16,17)");
 assert.equal(await eligible(),true);
 console.log('PASS scenario 1200, blocchi operativi e controllo positivo L1');
+await db.exec(`
+ ALTER TABLE nodi_territoriali ADD COLUMN nome text DEFAULT 'Comune';
+ ALTER TABLE pixel_fermate_tratte ADD COLUMN livello text, ADD COLUMN origine_nodo_id bigint,
+ ADD COLUMN destinazione_nodo_id bigint, ADD COLUMN ruolo text;`);
+await db.exec(readFileSync(new URL('../migrations/068_popbus_livelli.sql',import.meta.url),'utf8'));
+await db.exec(`INSERT INTO popbus_direttrici_livello(livello,origine,destinazione,salita,discesa,attiva)
+ SELECT l,x.nodo_territoriale_id,y.nodo_territoriale_id,x.posizione,y.posizione,true
+ FROM pixel_fermate x CROSS JOIN pixel_fermate y CROSS JOIN unnest(ARRAY['L1','L2','L3']) l
+ WHERE (x.id,y.id) IN ((11,22),(11,33),(33,11));
+ UPDATE pixel_fermate SET attiva=false WHERE id IN (11,22,33);`);
+const simRoute=km=>async()=>({distanzaKm:km,durataMs:3600000});
+const findLevel=(km,opts={})=>cercaLivelli({...options,distanzaKm:km,route:simRoute(km),...opts});
+assert.deepEqual(await findLevel(55),[]);
+process.env.POPBUS_LIVELLI_V3='1';
+for(const [km,level] of [[39.99,'L1'],[40,'L2'],[55,'L2'],[150,'L2'],[151,'L3']]){
+ const [pair]=await findLevel(km);
+ assert.equal(pair.livello,level);
+ assert.equal(pair.salita.fermata_id,null);
+ assert.equal(pair.discesa.livello,level);
+}
+assert.deepEqual(await findLevel(55,{partenza:new Date().toISOString()}),[]);
+assert.deepEqual(await findLevel(55,{origine:b,destinazione:a}),[]);
+assert.deepEqual(await findLevel(55,{route:simRoute(39)}),[]);
+assert.deepEqual(await findLevel(55,{route:simRoute(70)}),[]);
+assert.deepEqual(await findLevel(55,{origine:e}),[]);
+await db.exec("UPDATE popbus_direttrici_livello SET attiva=false WHERE livello='L2'");
+assert.deepEqual(await findLevel(55),[]);
+await db.exec("UPDATE popbus_direttrici_livello SET attiva=true");
+console.log('PASS L1/L2/L3 senza fermate, confini, verso, raggio, deviazione, nessun declassamento');
+const req3={slots:[{...slot,start_datetime:timed(30)}],prezzo:12,livelli_v3:true,punti_da_confermare:true};
+assert.equal((await send({...req3,usaWallet:true})).code,409);
+assert.equal((await send({...req3,punti_da_confermare:false})).code,409);
+const checkout=await send(req3);
+assert.equal(checkout.code,200);
+assert.equal(checkout.data.confermata,false);
+assert.equal((await send(req3)).code,409);
+const key3=checkout.data.pending[0].id;
+const saved=async()=> (await db.query('SELECT r.*,public.popbus_punti_operativi(r) ok FROM richieste_pop_bus r WHERE id=$1',[key3])).rows[0];
+assert.equal((await saved()).territorio_snapshot.livello,'L2');
+assert.equal((await saved()).origine_fermata_id,null);
+assert.equal(await verificaTerritorio(pool,stripe,key3),'in_attesa');
+assert.equal((await saved()).ok,false);
+await assert.rejects(db.query('INSERT INTO popbus_attivazione_richieste VALUES($1,true)',[key3]),/NON_VALIDATO/);
+const ar3={evento_id:117,tratte:ar.tratte.map((l,i)=>({...l,origine_fermata_id:null,destinazione_fermata_id:null,
+ livelli_v3:true,punti_da_confermare:true,slot:{...l.slot,start_datetime:timed(i?22:14)}}))};
+const res3=await send(ar3,path);
+assert.equal(res3.code,200);
+assert.equal((await send(ar3,path)).code,409);
+const g3=(await db.query('SELECT * FROM ar_gruppi WHERE id=$1',[res3.data.ar_group_id])).rows[0];
+await publish(client,g3,g3.id);
+const leg3=(await db.query('SELECT * FROM richieste_pop_bus WHERE ar_group_id=$1 ORDER BY start_datetime',[g3.id])).rows;
+assert.deepEqual(leg3.map(l=>[l.evento_id,l.ar_tratta,l.territorio_snapshot.livello,l.stato]),[[117,'andata','L2','in_attesa'],[117,'ritorno','L2','in_attesa']]);
+console.log('PASS L2 singola e evento 117 A/R senza fermate, consenso, carta, retry, persistenza');
+await db.exec(`UPDATE pixel_fermate SET attiva=true,verificata=true,livelli_catalogo='{L2}' WHERE id IN (11,22,33);
+ UPDATE popbus_direttrici_livello SET fermata_salita=origine*11,fermata_discesa=destinazione*11 WHERE livello='L2';
+ INSERT INTO pixel_fermate_tratte VALUES(11,'collaudo','L2',1,2,'origine');`);
+assert.equal(await verificaTerritorio(pool,stripe,key3),'in_attesa');
+await db.exec("DELETE FROM pixel_fermate_tratte");
+assert.equal(await verificaTerritorio(pool,stripe,key3),'validato');
+assert.equal((await saved()).ok,true);
+assert.equal(await verificaTerritorio(pool,stripe,leg3[0].id),'validato');
+await db.exec("UPDATE popbus_direttrici_livello SET attiva=false WHERE livello='L2'");
+assert.equal((await saved()).ok,false);
+console.log('PASS collaudo escluso, assegnazione esatta, rivalidazione A/R, revoca');
 await db.close();

@@ -1,3 +1,4 @@
+import { rileggiLivello, livelliAttivi } from '../search/popbus-livelli.js';
 // Turentu POPBUS + PIXEL — validazione server-side condivisa (Stripe / wallet).
 // Usare ESCLUSIVAMENTE il client pg della transazione corrente (BEGIN ... COMMIT/ROLLBACK).
 // I nodi territoriali e l'eventuale punto di raccolta provengono dal preventivo server.
@@ -58,6 +59,18 @@ export async function validatePixelStops(client, slot, quotation = null) {
   const destination = result.rows.find(row => String(row.id) === destNode);
   if (!origin || !destination || origin.attivo !== true || destination.attivo !== true) {
     throw pixelError('PIXEL: nodi territoriali non esistenti o inattivi', 409);
+  }
+  if (quotation.livello_popbus) {
+    const livello=quotation.livello_popbus;
+    const pair=quotation.fermate_pixel_popbus;
+    const fresh=await rileggiLivello(client,livello,originNode,destNode,quotation.evento_id??null,quotation.evento_tratta);
+    if (!livelliAttivi() || !fresh || !['salita','discesa'].every(k=>
+        ['nome','lat','lon','fermata_id','verificata','nodo_territoriale_id'].every(f=>fresh[k][f]===pair?.[k]?.[f]))) {
+      throw pixelError('Punti cambiati, ripeti la ricerca',409);
+    }
+    return { stato_territoriale:'provvisorio', livello_popbus:livello,
+      origine_nodo_territoriale_id:originNode,destinazione_nodo_territoriale_id:destNode,
+      origine_fermata_id:null,destinazione_fermata_id:null,fermate_catalogo:fresh };
   }
   async function verificaFermata(fermata, nodo) {
     if (!fermata) return null;

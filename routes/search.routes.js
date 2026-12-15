@@ -129,22 +129,6 @@ router.post("/", async (req, res) => {
       : [];
 
     console.log("📍 [PIXEL TEST] Risultati POPBUS:", risultatiPopbus.length);
-    console.log("📍 [PIXEL TEST RISULTATI]", JSON.stringify(
-      risultatiPopbus.map((r) => ({
-        id: r.id,
-        tipo: r.tipo,
-        classe: r.classe,
-        origine_nodo_territoriale_id: r.origine_nodo_territoriale_id ?? null,
-        destinazione_nodo_territoriale_id: r.destinazione_nodo_territoriale_id ?? null,
-        origine_fermata_id: r.origine_fermata_id ?? null,
-        destinazione_fermata_id: r.destinazione_fermata_id ?? null,
-        pixel_fermate_disponibili: r.pixel_fermate_disponibili ?? null,
-        pixel_stato: r.pixel_stato ?? null
-      })),
-      null,
-      2
-    ));
-
     // 3. DEBUG LOGGING
     if (risultati?.length > 0) {
       console.log(`📡 [DEBUG API] Inviando ${risultati.length} elementi.`);
@@ -175,7 +159,7 @@ router.post("/", async (req, res) => {
     return res.json(risultatiPubblici);
 
   } catch (err) {
-    console.error("❌ CRITICAL SEARCH ERROR:", err);
+    console.error("❌ CRITICAL SEARCH ERROR:", err.code ?? err.name);
     return res.status(500).json({
       error: "Errore durante la ricerca",
       details: err.message

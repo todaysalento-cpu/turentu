@@ -74,7 +74,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
       return res.status(400).json({error:'Evento o verso non valido'});
     }
     const fresh=await cercaSlotUltra({coord:o,coordDest:d,posti_richiesti:count,start_datetime:when,
-      evento_id:eventoId, evento_tratta:verso, punti_da_confermare:req.body.punti_da_confermare === true}, {
+      evento_id:eventoId, evento_tratta:verso, livelli_v3:req.body.livelli_v3===true, punti_da_confermare:req.body.punti_da_confermare === true}, {
       prenotazioneCatalogo: catalogoBookingEnabled() && isCatalogoSlot(selected.id)
     });
     // La stessa corsa può avere più tratte: l'ID corsa da solo non basta.
@@ -152,7 +152,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
     // coppia diversa senza una nuova quotazione server e validazione PIXEL.
     // La coppia del preventivo e' gia' stata verificata da validatePixelStops.
     const requestedStopIds = [req.body.origine_fermata_id, req.body.destinazione_fermata_id];
-    if (isPopbusSlot(quotation) && quotation.fermate_catalogo_prenotabili === true &&
+    if (!quotation.livello_popbus && isPopbusSlot(quotation) && quotation.fermate_catalogo_prenotabili === true &&
         requestedStopIds.some(v => v === undefined || v === null)) {
       throw Object.assign(new Error('Conferma esplicitamente le fermate della coppia quotata'), { status: 409, code: 'STOP_PAIR_SELECTION_REQUIRED' });
     }
@@ -795,6 +795,20 @@ router.post(['/ar/payment-intents', '/ar/private-test/payment-intents', '/ar/pri
 
 // Both callers hold the customer row lock until commit, including Stripe preparation.
 async function rejectDuplicate(client, customer, pixel, when, count, ar = false) {
+  if (pixel.livello_popbus) {
+    const args=[customer,when,count,pixel.origine_nodo_territoriale_id,pixel.destinazione_nodo_territoriale_id];
+    const duplicate=await client.query(`SELECT 1 FROM public.richieste_pop_bus
+        WHERE cliente_id=$1 AND start_datetime=$2 AND posti_richiesti=$3
+        AND origine_nodo_territoriale_id=$4 AND destinazione_nodo_territoriale_id=$5
+        AND stato='in_attesa' AND stato_territoriale<>'scaduto'
+      UNION ALL SELECT 1 FROM public.ar_gruppi g CROSS JOIN LATERAL jsonb_array_elements(g.popbus_checkout) leg
+        WHERE cliente_id=$1 AND stato='in_autorizzazione' AND expires_at>now()
+        AND (leg->>'when')::timestamptz=$2 AND (leg->>'count')::int=$3
+        AND (leg->'pixel'->>'origine_nodo_territoriale_id')::bigint=$4
+        AND (leg->'pixel'->>'destinazione_nodo_territoriale_id')::bigint=$5 LIMIT 1`,args);
+    if (duplicate.rows.length) throw Object.assign(new Error('Richiesta già in attesa'),{status:409});
+    return;
+  }
   const values = [customer, when, count, pixel.origine_fermata_id, pixel.destinazione_fermata_id];
   if (!values[3] || !values[4]) throw Object.assign(new Error('Coppia fermate mancante'), {status:409});
   const existing = await client.query(`
@@ -845,7 +859,7 @@ router.post('/ar/popbus/payment-intents', authMiddleware, async (req, res) => {
       const results = await cercaSlotUltra({
         coord: { lat: o.lat, lon: o.lon }, coordDest: { lat: d.lat, lon: d.lon },
         start_datetime: when, posti_richiesti: count,
-        evento_id: req.body?.evento_id ?? slot.evento_id, evento_tratta: leg.ar_tratta, punti_da_confermare: leg.punti_da_confermare === true
+        evento_id: req.body?.evento_id ?? slot.evento_id, evento_tratta: leg.ar_tratta, livelli_v3:leg.livelli_v3===true, punti_da_confermare: leg.punti_da_confermare === true
       });
       const quote = results.find(item => item.id === slot.id && isPopbusSlot(item));
       const cents = Math.round(Number(quote?.prezzo) * 100);
@@ -869,7 +883,10 @@ router.post('/ar/popbus/payment-intents', authMiddleware, async (req, res) => {
       }
       await rejectDuplicate(client, req.user.id, pixel, when, count, true);
       const pair = pixel.fermate_catalogo;
-      if (pair && (String(leg.origine_fermata_id) !== String(pair.salita.id) ||
+      if (pixel.livello_popbus && (leg.origine_fermata_id!=null || leg.destinazione_fermata_id!=null)) {
+        throw Object.assign(new Error('Selezione non valida'),{status:409});
+      }
+      if (!pixel.livello_popbus && pair && (String(leg.origine_fermata_id) !== String(pair.salita.id) ||
                    String(leg.destinazione_fermata_id) !== String(pair.discesa.id))) {
         throw Object.assign(new Error('Le fermate quotate sono cambiate: ripeti la ricerca'), { status: 409 });
       }

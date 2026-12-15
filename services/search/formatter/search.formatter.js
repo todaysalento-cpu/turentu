@@ -503,8 +503,11 @@ export async function formatResults(
                                             item.pixel_fermate_disponibili === true,
                                         pixel_stato:
                                             item.pixel_stato ?? 'non_verificato',
+                                        ...(item.livello_popbus && { livello_popbus:item.livello_popbus, livello_territoriale:item.livello_popbus,
+                                            stato_territoriale:'provvisorio', punti_da_confermare:true,
+                                            preautorizzazione_richiesta:true, confermata:false }),
                                         ...(item.l1_selezione && {
-                                            l1_selezione: true, stato_territoriale: item.stato_territoriale,
+                                            l1_selezione: true, livello_territoriale:'L1', stato_territoriale: item.stato_territoriale,
                                             punti_da_confermare: item.stato_territoriale !== 'validato',
                                             preautorizzazione_richiesta: true, confermata: false
                                         }),

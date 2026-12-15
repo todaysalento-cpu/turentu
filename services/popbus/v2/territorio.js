@@ -1,3 +1,4 @@
+import { rileggiLivello, livelliAttivi } from '../../search/popbus-livelli.js';
 import { dynamicL1 } from '../../search/popbus-l1.js';
 import { validatePixelStops } from '../../pixel/pixel.validation.service.js';
 
@@ -8,11 +9,11 @@ export async function sameStops(client, r) {
   const event = r.evento_id ?? r.origine_richiesta?.evento_id;
   const direction = r.origine_richiesta?.evento_tratta;
   const key = r.origine_fermata_id + '>' + r.destinazione_fermata_id;
-  if (dynamicL1()) {
+  if (!snapshot.livello && dynamicL1()) {
     const linked = await client.query('SELECT 1 FROM public.pixel_fermate_tratte WHERE fermata_id=ANY($1::bigint[]) LIMIT 1',
       [[r.origine_fermata_id,r.destinazione_fermata_id]]);
     if (linked.rows.length) return false;
-  } else if (!process.env.POPBUS_L1_PAIRS?.split(',').some(p=>p.trim()===key)) return false;
+  } else if (!snapshot.livello && !process.env.POPBUS_L1_PAIRS?.split(',').some(p=>p.trim()===key)) return false;
   if (event) {
     const node = direction==='ritorno' ? r.origine_nodo_territoriale_id : r.destinazione_nodo_territoriale_id;
     const match = await client.query(`SELECT 1 FROM public.eventi e JOIN public.nodi_territoriali n ON n.evento_id=e.id
@@ -20,6 +21,16 @@ export async function sameStops(client, r) {
       (CASE WHEN $3='ritorno' THEN e.data_fine + interval '30 minutes' <= $4 ELSE e.data_inizio > $4 END)
       FOR SHARE OF n,e`,[event,node,direction,r.start_datetime]);
     if (!match.rows.length) return false;
+  }
+  if (snapshot.livello) {
+    if (!livelliAttivi()) return false;
+    const live=await rileggiLivello(client,snapshot.livello,r.origine_nodo_territoriale_id,
+      r.destinazione_nodo_territoriale_id,event??null,direction);
+    if (!live || !['salita','discesa'].every(k=>live[k].verificata &&
+        live[k].lat===snapshot[k].lat && live[k].lon===snapshot[k].lon &&
+        (!snapshot[k].fermata_id || snapshot[k].fermata_id===live[k].fermata_id))) return false;
+    r.risolta=live;
+    return true;
   }
   const point = p => ({...p,fermata_id:p.id,da_confermare:false});
   const quote = {tipo:'pop-bus', l1_selezione:true, fermate_catalogo_prenotabili:true,
@@ -77,11 +88,19 @@ export async function verificaTerritorio(pool,stripe,id) {
     } else if (intents.some(pi=>pi.status!=='requires_capture'||pi.amount_capturable!==pi.amount)) {
       await client.query('ROLLBACK'); return 'in_autorizzazione';
     }
+    if (!expire) for (const r of rows) if (r.risolta) {
+      await client.query('UPDATE public.richieste_pop_bus SET origine_fermata_id=$2,destinazione_fermata_id=$3 WHERE id=$1',
+        [r.id,r.risolta.salita.fermata_id,r.risolta.discesa.fermata_id]);
+    }
     const status=expire?'scaduto':'validato';
     const result=await client.query(`UPDATE public.richieste_pop_bus SET stato_territoriale=$2
       WHERE id=ANY($1::bigint[]) AND ($2='scaduto' OR conferma_entro>clock_timestamp()) RETURNING id`,
       [rows.map(r=>r.id),status]);
     if (result.rows.length!==rows.length) throw new Error('POPBUS_DEADLINE');
+    if (!expire && rows.some(r=>r.risolta)) {
+      const bad=await client.query('SELECT 1 FROM public.richieste_pop_bus r WHERE id=ANY($1::bigint[]) AND NOT public.popbus_punti_operativi(r)',[rows.map(r=>r.id)]);
+      if (bad.rows.length) { await client.query('ROLLBACK'); return 'in_attesa'; }
+    }
     await client.query('COMMIT'); return status;
   } catch(e) { await client.query('ROLLBACK'); throw e; }
   finally {client.release();}

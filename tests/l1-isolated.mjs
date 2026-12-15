@@ -234,6 +234,12 @@ await db.exec(`
  ALTER TABLE nodi_territoriali ADD COLUMN nome text DEFAULT 'Comune';
  ALTER TABLE pixel_fermate_tratte ADD COLUMN livello text, ADD COLUMN origine_nodo_id bigint,
  ADD COLUMN destinazione_nodo_id bigint, ADD COLUMN ruolo text;`);
+await db.exec(`ALTER TABLE pixel_fermate_tratte
+ ADD CHECK(stato IN ('collaudo','attiva','esclusa')),
+ ADD CHECK(livello IN ('L2','L3')),
+ ADD CHECK(ruolo IN ('origine','destinazione','intermedia')),
+ ADD CHECK(origine_nodo_id<>destinazione_nodo_id),
+ ADD PRIMARY KEY(origine_nodo_id,destinazione_nodo_id,livello,fermata_id);`);
 await db.exec(readFileSync(new URL('../migrations/068_popbus_livelli.sql',import.meta.url),'utf8'));
 await db.exec(`INSERT INTO popbus_direttrici_livello(livello,origine,destinazione,salita,discesa,attiva)
  SELECT l,x.nodo_territoriale_id,y.nodo_territoriale_id,x.posizione,y.posizione,true
@@ -287,10 +293,31 @@ await db.exec(`UPDATE pixel_fermate SET attiva=true,verificata=true,livelli_cata
  UPDATE popbus_direttrici_livello SET fermata_salita=origine*11,fermata_discesa=destinazione*11 WHERE livello='L2';
  INSERT INTO pixel_fermate_tratte VALUES(11,'collaudo','L2',1,2,'origine');`);
 assert.equal(await verificaTerritorio(pool,stripe,key3),'in_attesa');
-await db.exec("DELETE FROM pixel_fermate_tratte");
+assert.deepEqual(await findLevel(55),[]);
+await assert.rejects(db.exec("UPDATE pixel_fermate_tratte SET stato='operativa'"),/check constraint/i);
+for(const [state,level,from,to,role] of [
+ ['esclusa','L2',1,2,'origine'],['attiva','L2',2,1,'destinazione'],
+ ['attiva','L2',1,2,'intermedia'],['attiva','L2',1,2,'destinazione'],['attiva','L3',1,2,'origine']
+]){
+ await db.query('UPDATE pixel_fermate_tratte SET stato=$1,livello=$2,origine_nodo_id=$3,destinazione_nodo_id=$4,ruolo=$5',
+   [state,level,from,to,role]);
+ assert.deepEqual(await findLevel(55),[]);
+ assert.equal(await verificaTerritorio(pool,stripe,key3),'in_attesa');
+}
+await db.exec(`UPDATE pixel_fermate_tratte SET livello='L2';
+ INSERT INTO pixel_fermate_tratte VALUES(22,'attiva','L2',1,2,'destinazione');`);
+assert.equal((await findLevel(55)).length,1);
 assert.equal(await verificaTerritorio(pool,stripe,key3),'validato');
 assert.equal((await saved()).ok,true);
+await db.exec("UPDATE pixel_fermate_tratte SET stato='esclusa' WHERE fermata_id=22");
+assert.equal((await saved()).ok,false);
+await db.exec("UPDATE pixel_fermate_tratte SET stato='attiva' WHERE fermata_id=22");
+assert.equal((await saved()).ok,true);
+assert.equal(await verificaTerritorio(pool,stripe,leg3[0].id),'in_attesa');
+await db.exec(`INSERT INTO pixel_fermate_tratte VALUES
+ (11,'attiva','L2',1,3,'origine'),(11,'attiva','L2',3,1,'destinazione');`);
 assert.equal(await verificaTerritorio(pool,stripe,leg3[0].id),'validato');
+console.log('PASS vincoli Render, attiva, esclusa, verso inverso, ruolo, livello e revoca singola');
 await db.exec("UPDATE popbus_direttrici_livello SET attiva=false WHERE livello='L2'");
 assert.equal((await saved()).ok,false);
 console.log('PASS collaudo escluso, assegnazione esatta, rivalidazione A/R, revoca');

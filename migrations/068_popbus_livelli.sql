@@ -36,7 +36,7 @@ WHERE d.attiva AND NOT ST_IsEmpty(p.punto::geometry)
  AND (NOT EXISTS(SELECT FROM public.pixel_fermate_tratte t WHERE t.fermata_id=f.id)
  OR EXISTS(SELECT FROM public.pixel_fermate_tratte t WHERE t.fermata_id=f.id AND t.livello=d.livello
  AND t.origine_nodo_id=d.origine AND t.destinazione_nodo_id=d.destinazione
- AND t.ruolo=p.ruolo AND t.stato='operativa'))));
+ AND t.ruolo=p.ruolo AND t.stato='attiva'))));
 CREATE OR REPLACE FUNCTION public.popbus_punti_operativi_066(r public.richieste_pop_bus)
 RETURNS boolean LANGUAGE sql STABLE AS $$
  SELECT (r.stato_territoriale='validato' AND r.origine_fermata_id<>r.destinazione_fermata_id

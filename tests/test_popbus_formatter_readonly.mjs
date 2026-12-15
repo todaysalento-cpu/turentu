@@ -31,11 +31,13 @@ pass('cycle-pricing: ritorno, commissione 15%, soglia 117,65 EUR');
 // Il formatter viene caricato in isolamento: sostituiamo SOLO gli import
 // con stub in memoria. Non si invocano dipendenze reali né API esterne.
 let source = await readFile(formatterPath, 'utf8');
-const importPricing = /^import\s*\{\s*calcolaPrezzo\s*\}\s*from\s*['"][^'"]+['"];?\s*/m;
+const importPricing = /^import\s*\{\s*calcolaPrezzo\s*,\s*ripartisciCondivisaModelloA\s*\}\s*from\s*['"][^'"]+['"];?\s*/m;
 const importMaps = /^import\s*\{\s*getLocalitaSafe\s*,\s*getDurataDistanza\s*\}\s*from\s*['"][^'"]+['"];?\s*/m;
 assert.match(source, importPricing, 'Import calcolaPrezzo inatteso: aggiornare il test');
 assert.match(source, importMaps, 'Import maps inatteso: aggiornare il test');
-source = source.replace(importPricing, 'const calcolaPrezzo = globalThis.__turentuTest.calcolaPrezzo;\n')
+source = source.replace(/^import .*maggiorazione-riempimento.*$/m,
+  'import { maggioraTotalePerRiempimento, piccoCondivisa } from "' + new URL('../utils/maggiorazione-riempimento.js',import.meta.url).href + '";')
+  .replace(importPricing, 'const calcolaPrezzo = globalThis.__turentuTest.calcolaPrezzo;\n')
   .replace(importMaps, 'const { getLocalitaSafe, getDurataDistanza } = globalThis.__turentuTest;\n');
 
 globalThis.__turentuTest = {

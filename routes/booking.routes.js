@@ -42,8 +42,6 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
   const requestId = uuidv4();
   const expiresAt = new Date(Date.now() + 30 * 60000).toISOString(); 
 
-  console.log(`💳 [PAYMENT:${requestId}] Inizio flusso per user: ${req.user.id}`);
-  console.log(`📥 [PAYMENT:${requestId}] Payload ricevuto:`, JSON.stringify(req.body, null, 2));
 
   let paymentIntent=null;
   let transaction=false;
@@ -70,7 +68,13 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
       return res.status(400).json({ error: 'Coordinate di ricerca non valide' });
     }
     if(!o||!d||!Number.isInteger(count)||count<=0||!when||!Number.isFinite(new Date(when).getTime())||new Date(when)<=new Date())return res.status(400).json({error:'Coordinate, passeggeri e data futura obbligatori'});
-    const fresh=await cercaSlotUltra({coord:o,coordDest:d,posti_richiesti:count,start_datetime:when}, {
+    const eventoId = req.body.evento_id ?? selected.evento_id;
+    const verso = req.body.evento_tratta ?? selected.evento_tratta ?? 'andata';
+    if (eventoId != null && (!/^[1-9]\d*$/.test(String(eventoId)) || !['andata','ritorno'].includes(verso))) {
+      return res.status(400).json({error:'Evento o verso non valido'});
+    }
+    const fresh=await cercaSlotUltra({coord:o,coordDest:d,posti_richiesti:count,start_datetime:when,
+      evento_id:eventoId, evento_tratta:verso}, {
       prenotazioneCatalogo: catalogoBookingEnabled() && isCatalogoSlot(selected.id)
     });
     // La stessa corsa può avere più tratte: l'ID corsa da solo non basta.
@@ -171,6 +175,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
         });
       }
     }
+    if (pixelValidated) await rejectDuplicate(client, req.user.id, pixelValidated, when, count);
     // 🔒 Sanitizzazione sicura del tipo corsa per rispettare il vincolo CHECK ('privata', 'condivisa', 'riempimento')
     const sanitizedType = sanitizedRequestedType(type);
      // Non permettere di convertire un risultato privato in una nuova condivisa
@@ -192,7 +197,6 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
        throw Object.assign(new Error('Wallet non ancora disponibile per conguagli Modello A; utilizzare Stripe'), { status: 409 });
      }
     if (usaWallet) {
-      console.log(`👛 [PAYMENT:${requestId}] Controllo saldo wallet per utente: ${clienteId}`);
       const saldoRes = await client.query(
         'SELECT COALESCE(SUM(importo), 0) AS saldo_attuale FROM transazioni_wallet WHERE utente_id = $1',
         [clienteId]
@@ -217,7 +221,6 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
         metadata: { tipo: isPopbusSlot(slot) ? 'popbus' : sanitizedType, clienteId: clienteId.toString(), requestId },
         capture_method: 'manual',
       });
-      console.log(`💳 [PAYMENT:${requestId}}] Stripe PaymentIntent creato con ID: ${paymentIntent.id}`);
     }
     
     console.log(`🔄 [PAYMENT:${requestId}] Transazione SQL avviata (BEGIN)`);
@@ -309,6 +312,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
           pagatoConWallet ? null : importoAutorizzato,
           (raccolta || puntiCatalogo) ? JSON.stringify({
             ...finalOrigine, indirizzo: origineAddress,
+            ...(quotation.evento_id && {evento_id: quotation.evento_id, evento_tratta: quotation.evento_tratta}),
             ...(pixelValidated.raccolta_google && { raccolta_google: true })
           }) : null
         ]
@@ -495,7 +499,6 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
 
     // ================= NOTIFICA CLIENTE =================
     try {
-      console.log(`📢 [NOTIFY_CLIENT:${requestId}] Invio notifica di conferma al cliente ID: ${clienteId}`);
       await notifyUser(Number(clienteId), {
         type: 'REQUEST_CREATED',
         ...clientRequestCreatedCopy(savedRow, { popbus: isPopBus, paidWithWallet: pagatoConWallet }),
@@ -511,6 +514,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
     console.log(`✅ [PAYMENT:${requestId}] Transazione SQL completata con successo (COMMIT).`);
 
     res.json({
+      ...(isPopBus && { stato: savedRow.stato, confermata: false }),
       importoAutorizzato,
       pagatoConWallet, 
       clientSecret: pagatoConWallet ? null : paymentIntent.client_secret, 
@@ -521,7 +525,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
   } catch (err) {
     if(transaction&&!committed){try{await client.query('ROLLBACK');}catch(rollbackError){console.error('[PAYMENT ROLLBACK]',rollbackError);}}
     if(!committed&&paymentIntent){try{await stripe.paymentIntents.cancel(paymentIntent.id);}catch(e){console.error('[PAYMENT CANCEL]',e.message);}}
-    console.error(`❌ [PAYMENT:${requestId}] Errore critico intercettato. Rollback eseguito. Dettagli:`, err);
+    console.error(`❌ [PAYMENT:${requestId}] Errore critico intercettato. Rollback eseguito.`, err.code ?? err.name);
     res.status(err.status || 500).json({ error: err.message, ...(err.code === "POPBUS_DEADLINE_TOO_CLOSE" && { code: err.code }) });
   } finally {
     client.release();
@@ -566,6 +570,7 @@ router.post('/ar/preview', authMiddleware, async (req, res) => {
         coord: { lat: origine.lat, lon: origine.lon },
         coordDest: { lat: destinazione.lat, lon: destinazione.lon },
         posti_richiesti: count,
+        evento_id: req.body.evento_id ?? selected.evento_id, evento_tratta: item.ar_tratta,
         start_datetime: when
       });
       const quote = fresh.find(x =>
@@ -782,6 +787,24 @@ router.post(['/ar/payment-intents', '/ar/private-test/payment-intents', '/ar/pri
 });
 
 
+// Both callers hold the customer row lock until commit, including Stripe preparation.
+async function rejectDuplicate(client, customer, pixel, when, count, ar = false) {
+  const values = [customer, when, count, pixel.origine_fermata_id, pixel.destinazione_fermata_id];
+  if (!values[3] || !values[4]) throw Object.assign(new Error('Coppia fermate mancante'), {status:409});
+  const existing = await client.query(`
+    SELECT 1 FROM public.richieste_pop_bus WHERE cliente_id=$1 AND start_datetime=$2
+      AND posti_richiesti=$3 AND origine_fermata_id=$4 AND destinazione_fermata_id=$5
+      AND stato='in_attesa' LIMIT 1`, values);
+  if (existing.rows.length) throw Object.assign(new Error('Richiesta già in attesa'), {status:409});
+  if (!ar) return;
+  const staged = await client.query(`
+    SELECT 1 FROM public.ar_gruppi g CROSS JOIN LATERAL jsonb_array_elements(g.popbus_checkout) leg
+    WHERE cliente_id=$1 AND stato='in_autorizzazione' AND expires_at>now()
+      AND (leg->>'when')::timestamptz=$2 AND (leg->>'count')::int=$3
+      AND leg->'pixel'->>'origine_fermata_id'=$4 AND leg->'pixel'->>'destinazione_fermata_id'=$5 LIMIT 1`, values);
+  if (staged.rows.length) throw Object.assign(new Error('Autorizzazione già avviata'), {status:409});
+}
+
 function popbusArCheckoutEnabled() {
   if (process.env.POPBUS_AR_CHECKOUT_ENABLED !== 'true') return false;
   const key = process.env.STRIPE_SECRET_KEY ?? '';
@@ -816,7 +839,7 @@ router.post('/ar/popbus/payment-intents', authMiddleware, async (req, res) => {
       const results = await cercaSlotUltra({
         coord: { lat: o.lat, lon: o.lon }, coordDest: { lat: d.lat, lon: d.lon },
         start_datetime: when, posti_richiesti: count,
-        evento_id: req.body?.evento_id, evento_tratta: leg.ar_tratta
+        evento_id: req.body?.evento_id ?? slot.evento_id, evento_tratta: leg.ar_tratta
       });
       const quote = results.find(item => item.id === slot.id && isPopbusSlot(item));
       const cents = Math.round(Number(quote?.prezzo) * 100);
@@ -831,9 +854,11 @@ router.post('/ar/popbus/payment-intents', authMiddleware, async (req, res) => {
     }
     client = await pool.connect();
     await client.query('BEGIN');
+    await client.query('SELECT id FROM utente WHERE id=$1 FOR UPDATE',[req.user.id]);
     const staged = [];
     for (const { leg, quote, when, count, deadline, cents } of legs) {
       const pixel = await validatePixelStops(client, quote, quote);
+      await rejectDuplicate(client, req.user.id, pixel, when, count, true);
       const pair = pixel.fermate_catalogo;
       if (pair && (String(leg.origine_fermata_id) !== String(pair.salita.id) ||
                    String(leg.destinazione_fermata_id) !== String(pair.discesa.id))) {
@@ -850,7 +875,7 @@ router.post('/ar/popbus/payment-intents', authMiddleware, async (req, res) => {
         throw Object.assign(new Error('Salita e discesa devono essere distinte'), { status: 400 });
       }
       staged.push({
-        ar_tratta: leg.ar_tratta, pickup, dropoff, when, count, deadline, cents,
+        ar_tratta: leg.ar_tratta, evento_id: quote.evento_id, pickup, dropoff, when, count, deadline, cents,
         classe: quote.classe || 'STANDARD', pixel, requestId: uuidv4()
       });
     }
@@ -898,15 +923,16 @@ async function publishPopbusAr(client, group, groupId) {
         start_node_id, end_node_id, classe, origine_address, destinazione_address, prezzo,
         payment_intent_id, request_id, origine_nodo_territoriale_id, destinazione_nodo_territoriale_id,
         origine_fermata_id, destinazione_fermata_id, scadenza_conferma_ore, conferma_entro,
-        prezzo_massimo_autorizzato, ar_group_id, ar_tratta, ar_vincolata)
+        prezzo_massimo_autorizzato, ar_group_id, ar_tratta, ar_vincolata, origine_richiesta)
        VALUES ($1, ST_SetSRID(ST_MakePoint($2,$3),4326), ST_SetSRID(ST_MakePoint($4,$5),4326),
-        $6,$7,'in_attesa',$8,$9,$10,$11,$12,$13,$14,$15,$8,$9,$16,$17,$18,$19,$13,$20,$21,TRUE)`,
+        $6,$7,'in_attesa',$8,$9,$10,$11,$12,$13,$14,$15,$8,$9,$16,$17,$18,$19,$13,$20,$21,TRUE,$22::jsonb)`,
       [group.cliente_id, pickup.lon, pickup.lat, dropoff.lon, dropoff.lat, leg.when, leg.count,
         pixel.origine_nodo_territoriale_id, pixel.destinazione_nodo_territoriale_id, leg.classe,
         pixel.fermate_catalogo?.salita.nome ?? pixel.raccolta_popbus?.nome ?? pickup.indirizzo,
         pixel.fermate_catalogo?.discesa.nome ?? dropoff.indirizzo, leg.cents / 100,
         leg.payment_intent_id, leg.requestId, pixel.origine_fermata_id, pixel.destinazione_fermata_id,
-        deadline.hours, deadline.deadline, groupId, leg.ar_tratta]
+        deadline.hours, deadline.deadline, groupId, leg.ar_tratta,
+        leg.evento_id ? JSON.stringify({evento_id:leg.evento_id, evento_tratta:leg.ar_tratta}) : null]
     );
   }
   await client.query('UPDATE public.ar_gruppi SET expires_at = $2, popbus_checkout = NULL WHERE id = $1',

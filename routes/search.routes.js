@@ -95,12 +95,6 @@ router.post("/", async (req, res) => {
   try {
     const form = req.body;
 
-    console.log("==================================");
-    console.log("📩 /api/search REQUEST RECEIVED");
-    console.log(`Da: ${form.localitaOrigine} | Per: ${form.localitaDestinazione}`);
-    console.log(`Data: ${form.start_datetime} | Posti: ${form.posti_richiesti}`);
-    console.log("==================================");
-
     // 1. VALIDAZIONE
     if (!form.coord || !form.coordDest || !form.localitaOrigine || !form.localitaDestinazione) {
       console.warn("❌ REQUEST REJECTED: Missing fields");

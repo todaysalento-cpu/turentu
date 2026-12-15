@@ -503,6 +503,8 @@ export async function formatResults(
                                             item.pixel_fermate_disponibili === true,
                                         pixel_stato:
                                             item.pixel_stato ?? 'non_verificato',
+                                        ...(item.l1_selezione && { l1_selezione: true }),
+                                        ...(item.evento_id && { evento_id: item.evento_id, evento_tratta: item.evento_tratta }),
                                         ...(item.fermate_catalogo_prenotabili && { fermate_catalogo_prenotabili: true }),
                                         ...(item.catalogo_territoriale_collaudo && {
                                             catalogo_territoriale_collaudo: item.catalogo_territoriale_collaudo,

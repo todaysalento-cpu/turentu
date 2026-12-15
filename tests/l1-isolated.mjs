@@ -1,0 +1,115 @@
+import { PGlite } from '@electric-sql/pglite';
+import { postgis } from '@electric-sql/pglite-postgis';
+import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import assert from 'node:assert/strict';
+import { cercaL1 } from '../services/search/popbus-l1.js';
+import { isPopbusSlot, validatePixelStops } from '../services/pixel/pixel.validation.service.js';
+import { resolveConfirmationDeadline } from '../services/popbus/v2/confirmation-deadline.js';
+
+const db = new PGlite({extensions:{postgis}});
+await db.exec(`
+CREATE EXTENSION postgis;
+CREATE TABLE eventi(id bigint,stato text,data_inizio timestamptz,data_fine timestamptz);
+CREATE TABLE utente(id int primary key);
+INSERT INTO utente VALUES(1);
+CREATE TABLE nodi_territoriali(id bigint primary key,attivo boolean,evento_id bigint);
+INSERT INTO nodi_territoriali VALUES(1,true,null),(2,true,null),(3,true,117);
+CREATE TABLE pixel_fermate(id bigint primary key,nodo_territoriale_id bigint,nome text,posizione geography,
+ attiva boolean,verificata boolean,livelli_catalogo text[],google_place_id text,google_geo_scade_il timestamptz);
+INSERT INTO pixel_fermate VALUES
+ (11,1,'Galatina',ST_Point(18.169,40.174,4326),true,true,'{L1}'),
+ (22,2,'Lecce Stazione',ST_Point(18.165722,40.345681,4326),true,true,'{L1}'),
+ (33,3,'Via del Mare simulata',ST_Point(18.2089769,40.365118,4326),true,true,'{}');
+CREATE TABLE pixel_fermate_test_metadata(fermata_id bigint);
+CREATE TABLE pixel_fermate_fonti(fermata_id bigint,stato_verifica text);
+CREATE TABLE richieste_pop_bus(id serial,cliente_id int,origine geometry,destinazione geometry,start_datetime timestamptz,
+ posti_richiesti int,stato text,start_node_id bigint,end_node_id bigint,classe text,origine_address text,destinazione_address text,
+ prezzo numeric,payment_intent_id text,request_id uuid,origine_nodo_territoriale_id bigint,destinazione_nodo_territoriale_id bigint,
+ origine_fermata_id bigint,destinazione_fermata_id bigint,scadenza_conferma_ore int,conferma_entro timestamptz,
+ prezzo_massimo_autorizzato numeric,origine_richiesta jsonb,ar_group_id uuid,ar_tratta text,ar_vincolata boolean);
+CREATE TABLE ar_gruppi(id uuid,cliente_id int,stato text,expires_at timestamptz,andata_tipo text,ritorno_tipo text,
+ prezzo_andata_cents int,prezzo_ritorno_cents int,payment_intent_andata text,payment_intent_ritorno text,popbus_checkout jsonb);
+CREATE TABLE pending(id serial,veicolo_id int,cliente_id int,start_datetime timestamptz,posti_richiesti int,tipo_corsa text,
+ prezzo numeric,distanza numeric,durata interval,expires_at timestamptz,origine geometry,destinazione geometry,stato text,
+ payment_intent_id text,request_id uuid,origine_address text,destinazione_address text,corsa_id int,start_offset int,end_offset int,
+ start_index_polyline int,end_index_polyline int,tratta_id int,prezzo_riempimento_concordato boolean,
+ base_condivisa_riempimento numeric,percentuale_condivisa_riempimento numeric);
+CREATE TABLE veicolo(id int,driver_id int);
+`);
+await db.exec(readFileSync(new URL('../scripts/audit-l1.sql',import.meta.url),'utf8'));
+process.env.POPBUS_L1_PAIRS='11>22,11>33,33>11';
+const a={lat:40.174,lon:18.169}, b={lat:40.345681,lon:18.165722}, e={lat:40.365118,lon:18.2089769};
+const when=new Date(Date.now()+96*3600000).toISOString();
+const options={pool:db,origine:a,destinazione:b,distanzaKm:24,partenza:when,
+ route:async()=>({distanzaKm:24,durataMs:1800000})};
+const search=opts=>cercaL1({...options,...opts});
+assert.equal((await search()).length,1);
+for(const opt of [{origine:b,destinazione:a},{distanzaKm:40},{destinazione:e},{eventoId:117,destinazione:b},
+ {route:async()=>null}]) assert.deepEqual(await search(opt),[]);
+for(const sql of ["UPDATE pixel_fermate SET attiva=false","UPDATE pixel_fermate SET verificata=false",
+ "UPDATE pixel_fermate SET livelli_catalogo='{L2,L3}'","UPDATE nodi_territoriali SET attivo=false",
+ "INSERT INTO pixel_fermate_test_metadata VALUES(11)","INSERT INTO pixel_fermate_fonti VALUES(22,'non_ammessa')",
+ "UPDATE pixel_fermate SET nome='TEST PIXEL test'","UPDATE pixel_fermate SET posizione=null"]) {
+ await db.exec('BEGIN;'+sql); assert.deepEqual(await search(),[]); await db.exec('ROLLBACK');
+}
+console.log('PASS L1, verso, distanza, evento, routing e 8 filtri DB');
+// Execute the checkout handlers with only in-memory adapters. No production module initialization.
+const handlers={}; let intents=0;
+const client={query:db.query.bind(db),release(){}};
+const id='virtual_pop_catalogo_1234567890abcdef_standard';
+async function quote(r) {
+ const base={origine:r.coord,destinazione:r.coordDest,posti_richiesti:1,start_datetime:r.start_datetime,prezzo:12};
+ const [pair]=await search({origine:r.coord,destinazione:r.coordDest,eventoId:r.evento_id,verso:r.evento_tratta});
+ const priv={...base,id:'priv_1',tipo:'privata',veicolo_id:1,distanzaKm:24,durata_minuti:30};
+ return !pair?[priv]:[priv,{...base,id,tipo:'pop-bus',evento_id:r.evento_id,evento_tratta:r.evento_tratta,
+ l1_selezione:true,fermate_catalogo_prenotabili:true,fermate_pixel_popbus:pair,origine_nodo_territoriale_id:pair.salita.nodo_territoriale_id,
+ destinazione_nodo_territoriale_id:pair.discesa.nodo_territoriale_id}];
+}
+const noop=()=>{};
+const mocks={express:{Router:()=>({post:(path,auth,fn)=>handlers[path]=fn})},Stripe:class{
+ paymentIntents={create:async()=>({id:'sim'+(++intents)}),cancel:async()=>{}}},authMiddleware:noop,
+ pool:{connect:async()=>client},uuidv4:randomUUID,cercaSlotUltra:quote,catalogoBookingEnabled:()=>true,isCatalogoSlot:()=>true,
+ isPopbusSlot,validatePixelStops,resolveConfirmationDeadline,notifyUser:noop,upsertPrenotazione:noop,
+ driverRequestCopy:noop,clientRequestCreatedCopy:noop,process:{env:{STRIPE_SECRET_KEY:'sk_test_fake',POPBUS_AR_CHECKOUT_ENABLED:'true'}},
+ console:{log:noop,warn:noop,error:(...args)=>{if(args.at(-1)?.message) console.error(args.at(-1).name)}}};
+const src=readFileSync(new URL('../routes/booking.routes.js',import.meta.url),'utf8')
+ .replace(/^import .*$/gm,'').replace('export default router;','return publishPopbusAr;');
+const publish=new Function(...Object.keys(mocks),src)(...Object.values(mocks));
+async function send(body,path='/payment-intent'){
+ const res={code:200,status(c){this.code=c;return this},json(x){this.data=x}};
+ await handlers[path]({user:{id:1},body},res);
+ return res;
+}
+const slot={id,origine:a,destinazione:b,start_datetime:when,posti_richiesti:1};
+const body={slots:[slot],prezzo:12,origine_fermata_id:11,destinazione_fermata_id:22};
+assert.equal((await send({...body,destinazione_fermata_id:33})).code,409);
+const first=await send(body);
+assert.equal(first.code,200);assert.equal(first.data.stato,'in_attesa');assert.equal(first.data.confermata,false);
+assert.equal((await send(body)).code,409);assert.equal(intents,1);
+const event={...slot,destinazione:e,evento_id:117,evento_tratta:'andata'};
+assert.equal((await send({...body,slots:[event],destinazione_fermata_id:33})).code,200);
+const rows=(await db.query('SELECT * FROM richieste_pop_bus ORDER BY id')).rows;
+assert.deepEqual(rows.map(x=>[x.origine_fermata_id,x.destinazione_fermata_id,x.stato]),[[11,22,'in_attesa'],[11,33,'in_attesa']]);
+assert.equal(rows[1].origine_richiesta.evento_id,117);
+console.log('PASS singola, evento, persistenza, selezione errata e retry');
+for(const type of ['privata','condivisa']){
+ assert.equal((await send({type,prezzo:12,slots:[{...slot,id:'priv_1'}]})).code,200);
+}
+assert.deepEqual((await db.query('SELECT tipo_corsa FROM pending ORDER BY id')).rows.map(x=>x.tipo_corsa),['privata','condivisa']);
+console.log('PASS Privata e prima Condivisa');
+const ar={evento_id:117,tratte:['andata','ritorno'].map((ar_tratta,i)=>({ar_tratta,prezzo_cents:1200,
+ origine_fermata_id:i?33:11,destinazione_fermata_id:i?11:33,slot:{...event,origine:i?e:a,destinazione:i?a:e,
+ start_datetime:new Date(Date.parse(when)+(1+5*i)*3600000).toISOString()}}))};
+const path='/ar/popbus/payment-intents';
+const result=await send(ar,path); assert.equal(result.code,200);assert.equal(result.data.confermata,false);
+assert.equal((await send(ar,path)).code,409);assert.equal(intents,6);
+const [group]=(await db.query('SELECT * FROM ar_gruppi')).rows;
+await publish(client,group,group.id);
+const legs=(await db.query('SELECT * FROM richieste_pop_bus WHERE ar_vincolata ORDER BY id')).rows;
+assert.deepEqual(legs.map(x=>[x.ar_tratta,x.origine_fermata_id,x.destinazione_fermata_id,x.stato]),
+ [['andata',11,33,'in_attesa'],['ritorno',33,11,'in_attesa']]);
+assert.ok(legs.every(x=>x.origine_richiesta.evento_id===117));
+assert.deepEqual(legs.map(x=>x.start_datetime.toISOString()),ar.tratte.map(x=>x.slot.start_datetime));
+console.log('PASS evento A/R simulato, orari, retry e finalizzazione locale');
+await db.close();

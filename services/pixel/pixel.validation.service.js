@@ -71,7 +71,10 @@ export async function validatePixelStops(client, slot, quotation = null) {
              f.google_place_id, f.google_geo_scade_il
       FROM public.pixel_fermate f
       WHERE f.id = $1 AND f.nodo_territoriale_id = $2 AND f.attiva
-                AND upper(ltrim(f.nome)) NOT LIKE 'TEST PIXEL%'
+        AND ($3::boolean IS FALSE OR (f.verificata AND f.google_place_id IS NULL AND
+          (to_jsonb(f)->'livelli_catalogo'='["L1"]'::jsonb OR
+            ($4::boolean AND COALESCE(to_jsonb(f)->>'livelli_catalogo','[]')='[]'))))
+        AND upper(ltrim(f.nome)) NOT LIKE 'TEST PIXEL%'
         AND upper(ltrim(f.nome)) NOT LIKE '[TEST PIXEL]%'
         AND NOT EXISTS (
           SELECT 1 FROM public.pixel_fermate_test_metadata t WHERE t.fermata_id = f.id
@@ -81,7 +84,8 @@ export async function validatePixelStops(client, slot, quotation = null) {
           WHERE ff.fermata_id = f.id AND ff.stato_verifica = 'non_ammessa'
         )
       FOR SHARE OF f
-    `, [id, nodo]);
+    `, [id, nodo, quotation.l1_selezione === true, Boolean(quotation.evento_id) &&
+      nodo === (quotation.evento_tratta === 'ritorno' ? originNode : destNode)]);
     const corrente = rows[0];
     if (!corrente || corrente.lat !== fermata.lat || corrente.lon !== fermata.lon) {
       throw pixelError('POPBUS: fermata cambiata, ripetere la ricerca', 409);

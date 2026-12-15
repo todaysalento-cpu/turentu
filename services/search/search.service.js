@@ -1,3 +1,4 @@
+import { cercaL1, l1Enabled } from './popbus-l1.js';
 import * as turf from '@turf/turf';
 import { createHash } from 'node:crypto';
 import ngeohash from 'ngeohash';
@@ -351,17 +352,6 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
         richiesta.start_datetime || new Date()
     );
 
-    // Diagnostica temporanea orario Search / corsa NCC 1048: sola lettura.
-    console.log('[SEARCH TIME DIAG]', JSON.stringify({
-        ricevuto: richiesta.start_datetime ?? null,
-        interpretatoUTC: Number.isFinite(orarioAndataUtente.getTime())
-            ? orarioAndataUtente.toISOString()
-            : null,
-        corsa1048UTC: '2026-11-18T19:00:00.000Z',
-        differenzaMinuti: Number.isFinite(orarioAndataUtente.getTime())
-            ? (orarioAndataUtente.getTime() - Date.parse('2026-11-18T19:00:00.000Z')) / 60000
-            : null
-    }));
 
     let orarioRitornoUtente = richiesta.return_datetime
         ? new Date(richiesta.return_datetime)
@@ -387,9 +377,10 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
             SELECT e.lat, e.lng, e.data_inizio, e.data_fine, n.id AS nodo_id
             FROM eventi e
             LEFT JOIN nodi_territoriali n ON n.evento_id = e.id AND n.attivo
-            WHERE e.id = $1
+            WHERE e.id = $1 AND e.stato='approvato'
         `, [richiesta.evento_id]);
 
+        if (!eventoRows.length) return [];
         if (eventoRows.length > 0) {
             const ev = eventoRows[0];
 
@@ -401,7 +392,7 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
                 destLon = Number(ev.lng);
             }
             nodoEvento = ev.nodo_id;
-            if (!nodoEvento) {
+            if (!nodoEvento && !l1Enabled()) {
                 try {
                     const created = await pool.query(`
                         SELECT id FROM nodi_territoriali
@@ -1063,7 +1054,24 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
             pixel_stato: 'non_verificato'
         };
         let coppieCatalogo = [];
-        if (prenotazioneCatalogo && !richiesta.evento_id) {
+        const strictL1 = l1Enabled();
+        if (strictL1) {
+            try {
+                coppieCatalogo = await cercaL1({
+                    pool, origine: {lat, lon}, destinazione: {lat:destLat, lon:destLon},
+                    distanzaKm: info.distanzaKm, partenza: orarioAndataUtente,
+                    eventoId: richiesta.evento_id ?? null, verso: versoEvento
+                });
+                if (richiesta.evento_id) {
+                    coppieCatalogo = coppieCatalogo.filter(pair => versoEvento === 'ritorno'
+                        ? orarioEventoRitorno && orarioAndataUtente >= orarioEventoRitorno
+                        : +orarioAndataUtente + pair.durata_tratta_minuti * 60000 <= +orarioEventoAndata);
+                }
+            } catch (error) {
+                coppieCatalogo = [];
+                console.warn('[L1]', error.code ?? error.name);
+            }
+        } else if (prenotazioneCatalogo && !richiesta.evento_id) {
             try {
                 coppieCatalogo = await cercaCatalogoPrenotabile({
                     pool, origine: { lat, lon }, destinazione: { lat: destLat, lon: destLon },
@@ -1074,7 +1082,7 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
             }
         }
         try {
-            if (richiesta.evento_id) {
+            if (!strictL1 && richiesta.evento_id) {
                 if (!nodoEvento) throw new Error('PIXEL_EVENT_NODE_MISSING');
                 const ritorno = versoEvento === 'ritorno';
                 const ordinario = await resolveOrCreateTerritorialNode(ritorno ? { lat: destLat, lon: destLon } : { lat, lon });
@@ -1122,6 +1130,8 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
                     destinazione_nodo_territoriale_id: discesa.nodo_territoriale_id,
                     pixel_fermate_disponibili: true, pixel_stato: 'catalogo_disponibile'
                 };
+            } else if (strictL1 || prenotazioneCatalogo) {
+                pixelContext.pixel_stato = 'nessuna_fermata';
             } else if (collaudoCatalogoTerritoriale && !prenotazioneCatalogo) {
                 pixelContext = {
                     ...pixelContext,
@@ -1322,12 +1332,15 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
                     destinazione_nodo_territoriale_id: discesa.nodo_territoriale_id,
                     fermate_pixel_popbus: { salita, discesa },
                     fermate_catalogo_prenotabili: true,
+                    l1_selezione: strictL1,
+                    ...(richiesta.evento_id && { evento_id: richiesta.evento_id, evento_tratta: versoEvento }),
                     tratta_catalogo_km: pair.distanza_tratta_km,
                     tratta_catalogo_minuti: pair.durata_tratta_minuti,
                     fermate_formazione_popbus: null
                 });
             }
-        } else if (!richiesta.evento_id) {
+        } else if (!strictL1 && !prenotazioneCatalogo && !richiesta.evento_id &&
+                   fermate?.salita?.fermata_id && fermate?.discesa?.fermata_id) {
             risultatiFinali.push(virtualPopSlot);
         }
     }

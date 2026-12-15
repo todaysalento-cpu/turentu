@@ -55,7 +55,7 @@ export async function generaCoppieFermatePopbus({
   const { rows } = await pool.query(`
     SELECT f.id AS fermata_id, f.nodo_territoriale_id, f.nome,
            ST_Y(f.posizione::geometry) AS lat, ST_X(f.posizione::geometry) AS lon,
-           f.google_place_id, f.google_geo_scade_il
+           f.verificata, f.google_place_id, f.google_geo_scade_il
     FROM public.pixel_fermate f
     JOIN public.nodi_territoriali n ON n.id = f.nodo_territoriale_id AND n.attivo = TRUE
     WHERE f.nodo_territoriale_id = ANY($1::bigint[]) AND f.attiva = TRUE
@@ -124,10 +124,10 @@ export async function generaCoppieFermatePopbus({
         destinazione_fermata_id: String(discesa.fermata_id),
         salita: { fermata_id: String(salita.fermata_id), nodo_territoriale_id: nodoOrigine,
                   nome: salita.nome, lat: Number(salita.lat), lon: Number(salita.lon),
-                  provvisoria: salita.google_place_id != null },
+                  verificata: salita.verificata === true, provvisoria: salita.google_place_id != null },
         discesa: { fermata_id: String(discesa.fermata_id), nodo_territoriale_id: nodoDestinazione,
                    nome: discesa.nome, lat: Number(discesa.lat), lon: Number(discesa.lon),
-                   provvisoria: discesa.google_place_id != null },
+                   verificata: discesa.verificata === true, provvisoria: discesa.google_place_id != null },
         accesso_salita_minuti: Math.ceil(accesso.durataMs / 60000),
         accesso_discesa_minuti: Math.ceil(uscita.durataMs / 60000),
         distanza_totale_km: Math.round(distanzaTotaleKm * 100) / 100,

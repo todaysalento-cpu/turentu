@@ -609,6 +609,10 @@ export async function toggleCorsa(corsa_id, action, utenteId) {
         const idempotencyKey =
           `turentu-corsa-${corsa_id}-pagamento-${pren.pagamento_id}-capture-v1`;
 
+        const blocked = await client.query(
+          "SELECT 1 FROM public.richieste_pop_bus WHERE payment_intent_id=$1 AND stato_territoriale<>'validato'",
+          [pren.stripe_payment_intent]);
+        if (blocked.rows.length) throw new Error('POPBUS_TERRITORIO_NON_VALIDATO');
         const captured = await stripe.paymentIntents.capture(
           pren.stripe_payment_intent,
           { amount_to_capture: amountInCents },

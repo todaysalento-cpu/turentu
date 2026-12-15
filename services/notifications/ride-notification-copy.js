@@ -39,7 +39,10 @@ export function driverRequestCopy(ride, { popbus = false } = {}) {
 }
 
 export function clientRequestCreatedCopy(ride, { popbus = false, paidWithWallet = false } = {}) {
-  const next = popbus
+  const provisional = popbus && ['parziale','provvisorio'].includes(ride.stato_territoriale);
+  const next = provisional
+    ? 'Richiesta in attesa. I punti di incontro sono da verificare. La preautorizzazione sulla carta non conferma la corsa.'
+    : popbus
     ? 'Il PopBus è in formazione. Ti avviseremo quando raggiunge la soglia e l’autista conferma la corsa.'
     : 'L’autista deve ancora accettare. Ti avviseremo quando la richiesta sarà confermata.';
   return {

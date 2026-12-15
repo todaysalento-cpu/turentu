@@ -67,11 +67,11 @@ export async function validatePixelStops(client, slot, quotation = null) {
     }
 
     const { rows } = await client.query(`
-      SELECT f.id, f.nome, ST_Y(f.posizione::geometry) AS lat, ST_X(f.posizione::geometry) AS lon,
-             f.google_place_id, f.google_geo_scade_il
+      SELECT f.id, f.nodo_territoriale_id, f.nome, ST_Y(f.posizione::geometry) AS lat, ST_X(f.posizione::geometry) AS lon,
+             f.verificata, f.google_place_id, f.google_geo_scade_il
       FROM public.pixel_fermate f
       WHERE f.id = $1 AND f.nodo_territoriale_id = $2 AND f.attiva
-        AND ($3::boolean IS FALSE OR (f.verificata AND f.google_place_id IS NULL AND
+        AND ($3::boolean IS FALSE OR ((f.verificata IS TRUE) = $5::boolean AND f.google_place_id IS NULL AND
           (to_jsonb(f)->'livelli_catalogo'='["L1"]'::jsonb OR
             ($4::boolean AND COALESCE(to_jsonb(f)->>'livelli_catalogo','[]')='[]'))))
         AND upper(ltrim(f.nome)) NOT LIKE 'TEST PIXEL%'
@@ -85,7 +85,7 @@ export async function validatePixelStops(client, slot, quotation = null) {
         )
       FOR SHARE OF f
     `, [id, nodo, quotation.l1_selezione === true, Boolean(quotation.evento_id) &&
-      nodo === (quotation.evento_tratta === 'ritorno' ? originNode : destNode)]);
+      nodo === (quotation.evento_tratta === 'ritorno' ? originNode : destNode), fermata.da_confermare !== true]);
     const corrente = rows[0];
     if (!corrente || corrente.lat !== fermata.lat || corrente.lon !== fermata.lon) {
       throw pixelError('POPBUS: fermata cambiata, ripetere la ricerca', 409);
@@ -112,6 +112,8 @@ export async function validatePixelStops(client, slot, quotation = null) {
     throw pixelError('POPBUS: salita e discesa devono essere distinte, ripetere la ricerca', 409);
   }
   return {
+    ...(quotation.l1_selezione && {stato_territoriale:
+      ['validato','parziale','provvisorio'][[salita,discesa].filter(f=>!f?.verificata).length]}),
     origine_nodo_territoriale_id: originNode,
     destinazione_nodo_territoriale_id: destNode,
     origine_fermata_id: salita?.id ?? null,

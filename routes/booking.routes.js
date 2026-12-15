@@ -74,7 +74,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
       return res.status(400).json({error:'Evento o verso non valido'});
     }
     const fresh=await cercaSlotUltra({coord:o,coordDest:d,posti_richiesti:count,start_datetime:when,
-      evento_id:eventoId, evento_tratta:verso}, {
+      evento_id:eventoId, evento_tratta:verso, punti_da_confermare:req.body.punti_da_confermare === true}, {
       prenotazioneCatalogo: catalogoBookingEnabled() && isCatalogoSlot(selected.id)
     });
     // La stessa corsa può avere più tratte: l'ID corsa da solo non basta.
@@ -174,6 +174,10 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
           status: 409, code: 'STOP_PAIR_REQUOTE_REQUIRED'
         });
       }
+    }
+    if (pixelValidated?.stato_territoriale && pixelValidated.stato_territoriale !== 'validato' &&
+        (usaWallet || req.body.punti_da_confermare !== true)) {
+      throw Object.assign(new Error('Conferma i punti provvisori e usa la preautorizzazione su carta'), {status:409});
     }
     if (pixelValidated) await rejectDuplicate(client, req.user.id, pixelValidated, when, count);
     // 🔒 Sanitizzazione sicura del tipo corsa per rispettare il vincolo CHECK ('privata', 'condivisa', 'riempimento')
@@ -281,13 +285,13 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
           cliente_id, origine, destinazione, start_datetime, posti_richiesti, stato,
           start_node_id, end_node_id, classe, origine_address, destinazione_address, prezzo, payment_intent_id, request_id,
            origine_nodo_territoriale_id, destinazione_nodo_territoriale_id, origine_fermata_id, destinazione_fermata_id, scadenza_conferma_ore, conferma_entro, prezzo_massimo_autorizzato,
-           origine_richiesta
+           origine_richiesta, stato_territoriale, territorio_snapshot
         )
          VALUES (
           $1,
           ST_SetSRID(ST_MakePoint($2,$3),4326),
           ST_SetSRID(ST_MakePoint($4,$5),4326),
-          $6, $7, 'in_attesa', $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23::jsonb
+          $6, $7, 'in_attesa', $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23::jsonb, $24, $25::jsonb
         ) RETURNING *`,
         [
           clienteId,
@@ -314,7 +318,9 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
             ...finalOrigine, indirizzo: origineAddress,
             ...(quotation.evento_id && {evento_id: quotation.evento_id, evento_tratta: quotation.evento_tratta}),
             ...(pixelValidated.raccolta_google && { raccolta_google: true })
-          }) : null
+          }) : null,
+          pixelValidated.stato_territoriale ?? 'validato',
+          pixelValidated.stato_territoriale && pixelValidated.stato_territoriale !== 'validato' ? snapshotTerritorio(pixelValidated) : null
         ]
       );
 
@@ -514,7 +520,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
     console.log(`✅ [PAYMENT:${requestId}] Transazione SQL completata con successo (COMMIT).`);
 
     res.json({
-      ...(isPopBus && { stato: savedRow.stato, confermata: false }),
+      ...(isPopBus && { stato: savedRow.stato, stato_territoriale: savedRow.stato_territoriale, confermata: false }),
       importoAutorizzato,
       pagatoConWallet, 
       clientSecret: pagatoConWallet ? null : paymentIntent.client_secret, 
@@ -570,7 +576,7 @@ router.post('/ar/preview', authMiddleware, async (req, res) => {
         coord: { lat: origine.lat, lon: origine.lon },
         coordDest: { lat: destinazione.lat, lon: destinazione.lon },
         posti_richiesti: count,
-        evento_id: req.body.evento_id ?? selected.evento_id, evento_tratta: item.ar_tratta,
+        evento_id: req.body.evento_id ?? selected.evento_id, evento_tratta: item.ar_tratta, punti_da_confermare: item.punti_da_confermare === true,
         start_datetime: when
       });
       const quote = fresh.find(x =>
@@ -794,7 +800,7 @@ async function rejectDuplicate(client, customer, pixel, when, count, ar = false)
   const existing = await client.query(`
     SELECT 1 FROM public.richieste_pop_bus WHERE cliente_id=$1 AND start_datetime=$2
       AND posti_richiesti=$3 AND origine_fermata_id=$4 AND destinazione_fermata_id=$5
-      AND stato='in_attesa' LIMIT 1`, values);
+      AND stato='in_attesa' AND stato_territoriale<>'scaduto' LIMIT 1`, values);
   if (existing.rows.length) throw Object.assign(new Error('Richiesta già in attesa'), {status:409});
   if (!ar) return;
   const staged = await client.query(`
@@ -839,7 +845,7 @@ router.post('/ar/popbus/payment-intents', authMiddleware, async (req, res) => {
       const results = await cercaSlotUltra({
         coord: { lat: o.lat, lon: o.lon }, coordDest: { lat: d.lat, lon: d.lon },
         start_datetime: when, posti_richiesti: count,
-        evento_id: req.body?.evento_id ?? slot.evento_id, evento_tratta: leg.ar_tratta
+        evento_id: req.body?.evento_id ?? slot.evento_id, evento_tratta: leg.ar_tratta, punti_da_confermare: leg.punti_da_confermare === true
       });
       const quote = results.find(item => item.id === slot.id && isPopbusSlot(item));
       const cents = Math.round(Number(quote?.prezzo) * 100);
@@ -858,6 +864,9 @@ router.post('/ar/popbus/payment-intents', authMiddleware, async (req, res) => {
     const staged = [];
     for (const { leg, quote, when, count, deadline, cents } of legs) {
       const pixel = await validatePixelStops(client, quote, quote);
+      if (pixel.stato_territoriale && pixel.stato_territoriale !== 'validato' && leg.punti_da_confermare !== true) {
+        throw Object.assign(new Error('Conferma i punti provvisori per questa tratta'), {status:409});
+      }
       await rejectDuplicate(client, req.user.id, pixel, when, count, true);
       const pair = pixel.fermate_catalogo;
       if (pair && (String(leg.origine_fermata_id) !== String(pair.salita.id) ||
@@ -900,7 +909,7 @@ router.post('/ar/popbus/payment-intents', authMiddleware, async (req, res) => {
     await client.query('COMMIT');
     return res.json({ ar_group_id: groupId, stato: 'in_autorizzazione', expires_at: expiresAt,
       confermata: false, cattura_abilitata: false, tratte: staged.map((leg, i) => ({
-        ar_tratta: leg.ar_tratta, requestId: leg.requestId, prezzo: leg.cents / 100,
+        ar_tratta: leg.ar_tratta, stato_territoriale: leg.pixel.stato_territoriale ?? 'validato', requestId: leg.requestId, prezzo: leg.cents / 100,
         clientSecret: intents[i].client_secret
       })) });
   } catch (err) {
@@ -914,7 +923,12 @@ router.post('/ar/popbus/payment-intents', authMiddleware, async (req, res) => {
   }
 });
 
+function snapshotTerritorio(pixel) {
+  return pixel.fermate_catalogo ? JSON.stringify(pixel.fermate_catalogo) : null;
+}
+
 async function publishPopbusAr(client, group, groupId) {
+  const blocked = group.popbus_checkout.some(l => l.pixel.stato_territoriale && l.pixel.stato_territoriale !== 'validato');
   for (const leg of group.popbus_checkout) {
     const { pickup, dropoff, pixel, deadline } = leg;
     await client.query(
@@ -923,16 +937,18 @@ async function publishPopbusAr(client, group, groupId) {
         start_node_id, end_node_id, classe, origine_address, destinazione_address, prezzo,
         payment_intent_id, request_id, origine_nodo_territoriale_id, destinazione_nodo_territoriale_id,
         origine_fermata_id, destinazione_fermata_id, scadenza_conferma_ore, conferma_entro,
-        prezzo_massimo_autorizzato, ar_group_id, ar_tratta, ar_vincolata, origine_richiesta)
+        prezzo_massimo_autorizzato, ar_group_id, ar_tratta, ar_vincolata, origine_richiesta, stato_territoriale, territorio_snapshot)
        VALUES ($1, ST_SetSRID(ST_MakePoint($2,$3),4326), ST_SetSRID(ST_MakePoint($4,$5),4326),
-        $6,$7,'in_attesa',$8,$9,$10,$11,$12,$13,$14,$15,$8,$9,$16,$17,$18,$19,$13,$20,$21,TRUE,$22::jsonb)`,
+        $6,$7,'in_attesa',$8,$9,$10,$11,$12,$13,$14,$15,$8,$9,$16,$17,$18,$19,$13,$20,$21,TRUE,$22::jsonb,$23,$24::jsonb)`,
       [group.cliente_id, pickup.lon, pickup.lat, dropoff.lon, dropoff.lat, leg.when, leg.count,
         pixel.origine_nodo_territoriale_id, pixel.destinazione_nodo_territoriale_id, leg.classe,
         pixel.fermate_catalogo?.salita.nome ?? pixel.raccolta_popbus?.nome ?? pickup.indirizzo,
         pixel.fermate_catalogo?.discesa.nome ?? dropoff.indirizzo, leg.cents / 100,
         leg.payment_intent_id, leg.requestId, pixel.origine_fermata_id, pixel.destinazione_fermata_id,
         deadline.hours, deadline.deadline, groupId, leg.ar_tratta,
-        leg.evento_id ? JSON.stringify({evento_id:leg.evento_id, evento_tratta:leg.ar_tratta}) : null]
+        leg.evento_id ? JSON.stringify({evento_id:leg.evento_id, evento_tratta:leg.ar_tratta}) : null,
+        blocked ? (pixel.stato_territoriale === 'provvisorio' ? 'provvisorio' : 'parziale') : 'validato',
+        blocked ? snapshotTerritorio(pixel) : null]
     );
   }
   await client.query('UPDATE public.ar_gruppi SET expires_at = $2, popbus_checkout = NULL WHERE id = $1',

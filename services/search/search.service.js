@@ -1060,7 +1060,7 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
                 coppieCatalogo = await cercaL1({
                     pool, origine: {lat, lon}, destinazione: {lat:destLat, lon:destLon},
                     distanzaKm: info.distanzaKm, partenza: orarioAndataUtente,
-                    eventoId: richiesta.evento_id ?? null, verso: versoEvento
+                    eventoId: richiesta.evento_id ?? null, verso: versoEvento, puntiDaConfermare: richiesta.punti_da_confermare
                 });
                 if (richiesta.evento_id) {
                     coppieCatalogo = coppieCatalogo.filter(pair => versoEvento === 'ritorno'
@@ -1323,7 +1323,8 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
             for (const pair of coppieCatalogo) {
                 const { salita, discesa } = pair;
                 const key = createHash('sha256').update(JSON.stringify([
-                    identitaFermata(salita), identitaFermata(discesa)
+                    identitaFermata(salita), identitaFermata(discesa),
+                    ...(strictL1 ? [pair.stato_territoriale, salita.verificata, discesa.verificata] : [])
                 ])).digest('hex').slice(0, 16);
                 risultatiFinali.push({
                     ...virtualPopSlot,
@@ -1332,7 +1333,7 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
                     destinazione_nodo_territoriale_id: discesa.nodo_territoriale_id,
                     fermate_pixel_popbus: { salita, discesa },
                     fermate_catalogo_prenotabili: true,
-                    l1_selezione: strictL1,
+                    l1_selezione: strictL1, stato_territoriale: pair.stato_territoriale,
                     ...(richiesta.evento_id && { evento_id: richiesta.evento_id, evento_tratta: versoEvento }),
                     tratta_catalogo_km: pair.distanza_tratta_km,
                     tratta_catalogo_minuti: pair.durata_tratta_minuti,

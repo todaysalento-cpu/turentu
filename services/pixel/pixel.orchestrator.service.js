@@ -33,7 +33,7 @@ export async function costruisciBootstrapPixel({
 
   const requestResult = await db.query(`
     SELECT * FROM public.richieste_pop_bus
-    WHERE stato = 'in_attesa'
+    WHERE stato = 'in_attesa' AND stato_territoriale='validato'
       AND start_datetime >= $1
       AND origine_nodo_territoriale_id IS NOT NULL
       AND destinazione_nodo_territoriale_id IS NOT NULL

@@ -1,3 +1,4 @@
+import { sameStops } from './territorio.js';
 // P0-C3: percorso multi-missione sperimentale, flag OFF per default.
 import { verificaTurnoVeicolo } from './popbus-vehicle-availability.js';
 import { validaPianoMultiMissione } from './popbus-multimission-preflight.js';
@@ -471,6 +472,14 @@ async function convertiAttivazioneInterna(client, offertaId, autistaId, sceltaCo
     [a.id]
   );
 
+  if (requests.some(r => r.stato_territoriale !== 'validato')) {
+    throw new Error('POPBUS_TERRITORIO_NON_VALIDATO');
+  }
+  for (const r of requests) {
+    if (r.territorio_snapshot && !(await sameStops(client,r))) {
+      throw new Error('POPBUS_PUNTI_CAMBIATI');
+    }
+  }
   // A/R VINCOLATO - guardia temporanea fail-closed.
   // Il coordinatore A/R non e' ancora integrato in questa acceptance:
   // non convertire unilateralmente una tratta in prenotazione definitiva.

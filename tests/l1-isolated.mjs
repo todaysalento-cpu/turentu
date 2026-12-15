@@ -3,6 +3,7 @@ import { postgis } from '@electric-sql/pglite-postgis';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
+import { verificaTerritorio } from '../services/popbus/v2/territorio.js';
 import { cercaL1 } from '../services/search/popbus-l1.js';
 import { isPopbusSlot, validatePixelStops } from '../services/pixel/pixel.validation.service.js';
 import { resolveConfirmationDeadline } from '../services/popbus/v2/confirmation-deadline.js';
@@ -10,6 +11,8 @@ import { resolveConfirmationDeadline } from '../services/popbus/v2/confirmation-
 const db = new PGlite({extensions:{postgis}});
 await db.exec(`
 CREATE EXTENSION postgis;
+CREATE TABLE pagamenti(stripe_payment_intent text);
+CREATE TABLE popbus_attivazione_richieste(richiesta_id bigint, attiva boolean);
 CREATE TABLE eventi(id bigint,stato text,data_inizio timestamptz,data_fine timestamptz);
 CREATE TABLE utente(id int primary key);
 INSERT INTO utente VALUES(1);
@@ -23,7 +26,7 @@ INSERT INTO pixel_fermate VALUES
  (33,3,'Via del Mare simulata',ST_Point(18.2089769,40.365118,4326),true,true,'{}');
 CREATE TABLE pixel_fermate_test_metadata(fermata_id bigint);
 CREATE TABLE pixel_fermate_fonti(fermata_id bigint,stato_verifica text);
-CREATE TABLE richieste_pop_bus(id serial,cliente_id int,origine geometry,destinazione geometry,start_datetime timestamptz,
+CREATE TABLE richieste_pop_bus(id serial,corsa_id bigint,cliente_id int,origine geometry,destinazione geometry,start_datetime timestamptz,
  posti_richiesti int,stato text,start_node_id bigint,end_node_id bigint,classe text,origine_address text,destinazione_address text,
  prezzo numeric,payment_intent_id text,request_id uuid,origine_nodo_territoriale_id bigint,destinazione_nodo_territoriale_id bigint,
  origine_fermata_id bigint,destinazione_fermata_id bigint,scadenza_conferma_ore int,conferma_entro timestamptz,
@@ -37,6 +40,7 @@ CREATE TABLE pending(id serial,veicolo_id int,cliente_id int,start_datetime time
  base_condivisa_riempimento numeric,percentuale_condivisa_riempimento numeric);
 CREATE TABLE veicolo(id int,driver_id int);
 `);
+await db.exec(readFileSync(new URL('../migrations/065_popbus_territorio.sql',import.meta.url),'utf8'));
 await db.exec(readFileSync(new URL('../scripts/audit-l1.sql',import.meta.url),'utf8'));
 process.env.POPBUS_L1_PAIRS='11>22,11>33,33>11';
 const a={lat:40.174,lon:18.169}, b={lat:40.345681,lon:18.165722}, e={lat:40.365118,lon:18.2089769};
@@ -56,19 +60,29 @@ for(const sql of ["UPDATE pixel_fermate SET attiva=false","UPDATE pixel_fermate 
 console.log('PASS L1, verso, distanza, evento, routing e 8 filtri DB');
 // Execute the checkout handlers with only in-memory adapters. No production module initialization.
 const handlers={}; let intents=0;
+const payments=new Map();
+const stripe={paymentIntents:{
+ create:async payload=>{
+  const id='sim'+(++intents);
+  const pi={...payload,id,status:'requires_capture',amount_capturable:payload.amount};
+  payments.set(id,pi);return pi;
+ },
+ retrieve:async id=>payments.get(id),
+ cancel:async id=>{payments.get(id).status='canceled';return payments.get(id);}
+}};
 const client={query:db.query.bind(db),release(){}};
 const id='virtual_pop_catalogo_1234567890abcdef_standard';
 async function quote(r) {
  const base={origine:r.coord,destinazione:r.coordDest,posti_richiesti:1,start_datetime:r.start_datetime,prezzo:12};
- const [pair]=await search({origine:r.coord,destinazione:r.coordDest,eventoId:r.evento_id,verso:r.evento_tratta});
+ const [pair]=await search({origine:r.coord,destinazione:r.coordDest,eventoId:r.evento_id,verso:r.evento_tratta,puntiDaConfermare:r.punti_da_confermare});
  const priv={...base,id:'priv_1',tipo:'privata',veicolo_id:1,distanzaKm:24,durata_minuti:30};
  return !pair?[priv]:[priv,{...base,id,tipo:'pop-bus',evento_id:r.evento_id,evento_tratta:r.evento_tratta,
- l1_selezione:true,fermate_catalogo_prenotabili:true,fermate_pixel_popbus:pair,origine_nodo_territoriale_id:pair.salita.nodo_territoriale_id,
+ stato_territoriale:pair.stato_territoriale,l1_selezione:true,fermate_catalogo_prenotabili:true,fermate_pixel_popbus:pair,origine_nodo_territoriale_id:pair.salita.nodo_territoriale_id,
  destinazione_nodo_territoriale_id:pair.discesa.nodo_territoriale_id}];
 }
 const noop=()=>{};
 const mocks={express:{Router:()=>({post:(path,auth,fn)=>handlers[path]=fn})},Stripe:class{
- paymentIntents={create:async()=>({id:'sim'+(++intents)}),cancel:async()=>{}}},authMiddleware:noop,
+ paymentIntents=stripe.paymentIntents},authMiddleware:noop,
  pool:{connect:async()=>client},uuidv4:randomUUID,cercaSlotUltra:quote,catalogoBookingEnabled:()=>true,isCatalogoSlot:()=>true,
  isPopbusSlot,validatePixelStops,resolveConfirmationDeadline,notifyUser:noop,upsertPrenotazione:noop,
  driverRequestCopy:noop,clientRequestCreatedCopy:noop,process:{env:{STRIPE_SECRET_KEY:'sk_test_fake',POPBUS_AR_CHECKOUT_ENABLED:'true'}},
@@ -112,4 +126,55 @@ assert.deepEqual(legs.map(x=>[x.ar_tratta,x.origine_fermata_id,x.destinazione_fe
 assert.ok(legs.every(x=>x.origine_richiesta.evento_id===117));
 assert.deepEqual(legs.map(x=>x.start_datetime.toISOString()),ar.tratte.map(x=>x.slot.start_datetime));
 console.log('PASS evento A/R simulato, orari, retry e finalizzazione locale');
+
+process.env.POPBUS_PUNTI_PROVVISORI='1';
+await db.exec("UPDATE pixel_fermate SET verificata=false WHERE id=11");
+assert.deepEqual(await search(),[]);
+assert.equal((await search({puntiDaConfermare:true}))[0].stato_territoriale,'parziale');
+const timed=h=>new Date(Date.parse(when)+h*3600000).toISOString();
+const provisional=h=>({...body,punti_da_confermare:true,slots:[{...slot,start_datetime:timed(h)}]});
+assert.equal((await send({...provisional(10),usaWallet:true})).code,409);
+assert.equal((await send({...provisional(10),punti_da_confermare:false})).code,409);
+const response=await send(provisional(10));
+assert.equal(response.code,200);
+assert.equal(response.data.stato_territoriale,'parziale');
+assert.equal(response.data.confermata,false);
+assert.equal((await send(provisional(10))).code,409);
+assert.equal(intents,7);
+for (const k of ['currency','amount','capture_method']) assert.equal(payments.get('sim1')[k],payments.get('sim7')[k]);
+assert.equal(payments.get('sim7').capture_method,'manual');
+const rid=response.data.pending[0].id;
+const pool={connect:async()=>client};
+await assert.rejects(db.query('INSERT INTO popbus_attivazione_richieste VALUES($1,true)',[rid]),/NON_VALIDATO/);
+await assert.rejects(db.exec("INSERT INTO pagamenti VALUES('sim7')"),/NON_VALIDATO/);
+await assert.rejects(db.query("UPDATE richieste_pop_bus SET stato='convertita' WHERE id=$1",[rid]),/guard/);
+assert.equal(await verificaTerritorio(pool,stripe,rid),'in_attesa');
+await db.exec("UPDATE pixel_fermate SET verificata=true,nome='Modificata' WHERE id=11");
+assert.equal(await verificaTerritorio(pool,stripe,rid),'in_attesa');
+await db.exec("UPDATE pixel_fermate SET nome='Galatina' WHERE id=11");
+payments.get('sim7').status='requires_action';
+assert.equal(await verificaTerritorio(pool,stripe,rid),'in_autorizzazione');
+payments.get('sim7').status='requires_capture';
+assert.equal(await verificaTerritorio(pool,stripe,rid),'validato');
+await db.query('INSERT INTO popbus_attivazione_richieste VALUES($1,true)',[rid]);
+console.log('PASS stessa preautorizzazione, blocco attivazione, verifica Stripe, punti invariati');
+await db.exec("UPDATE pixel_fermate SET verificata=false");
+const both=await send(provisional(12));
+assert.equal(both.data.stato_territoriale,'provvisorio');
+const expired=both.data.pending[0].id;
+await db.query("UPDATE richieste_pop_bus SET conferma_entro=now()-interval '1 minute' WHERE id=$1",[expired]);
+assert.equal(await verificaTerritorio(pool,stripe,expired),'scaduto');
+assert.equal(payments.get('sim8').status,'canceled');
+console.log('PASS doppio provvisorio e annullamento preautorizzazione scaduta');
+const mixed={...ar,tratte:ar.tratte.map((l,i)=>({...l,punti_da_confermare:true,slot:{...l.slot,start_datetime:timed(15+i*4)}}))};
+const resAr=await send(mixed,path);
+assert.equal(resAr.code,200);
+const [group2]=(await db.query('SELECT * FROM ar_gruppi WHERE id=$1',[resAr.data.ar_group_id])).rows;
+await publish(client,group2,group2.id);
+const [firstLeg]=(await db.query('SELECT id FROM richieste_pop_bus WHERE ar_group_id=$1',[group2.id])).rows;
+assert.equal(await verificaTerritorio(pool,stripe,firstLeg.id),'in_attesa');
+await db.exec("UPDATE pixel_fermate SET verificata=true; INSERT INTO eventi VALUES(117,'approvato',now()+interval '112 hours',now()+interval '113 hours')");
+assert.equal(await verificaTerritorio(pool,stripe,firstLeg.id),'validato');
+assert.equal((await db.query("SELECT id FROM richieste_pop_bus WHERE ar_group_id=$1 AND stato_territoriale='validato'",[group2.id])).rows.length,2);
+console.log('PASS evento A/R provvisorio, due preautorizzazioni e sblocco atomico');
 await db.close();

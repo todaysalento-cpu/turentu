@@ -503,7 +503,11 @@ export async function formatResults(
                                             item.pixel_fermate_disponibili === true,
                                         pixel_stato:
                                             item.pixel_stato ?? 'non_verificato',
-                                        ...(item.l1_selezione && { l1_selezione: true }),
+                                        ...(item.l1_selezione && {
+                                            l1_selezione: true, stato_territoriale: item.stato_territoriale,
+                                            punti_da_confermare: item.stato_territoriale !== 'validato',
+                                            preautorizzazione_richiesta: true, confermata: false
+                                        }),
                                         ...(item.evento_id && { evento_id: item.evento_id, evento_tratta: item.evento_tratta }),
                                         ...(item.fermate_catalogo_prenotabili && { fermate_catalogo_prenotabili: true }),
                                         ...(item.catalogo_territoriale_collaudo && {

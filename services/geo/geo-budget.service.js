@@ -7,8 +7,8 @@ local stored=redis.call('HGET',KEYS[1],'day')
 local used=0
 if stored==tostring(day) then used=tonumber(redis.call('HGET',KEYS[1],'used') or '0') end
 redis.call('ZREMRANGEBYSCORE',KEYS[2],'-inf',now-1000000)
-if used+tonumber(ARGV[1])>tonumber(ARGV[2]) then return 0 end
-if redis.call('ZCARD',KEYS[2])>=tonumber(ARGV[3]) then return 0 end
+if used+tonumber(ARGV[1])>tonumber(ARGV[2]) then return -1 end
+if redis.call('ZCARD',KEYS[2])>=tonumber(ARGV[3]) then return -2 end
 redis.call('HSET',KEYS[1],'day',day,'used',used+tonumber(ARGV[1]))
 redis.call('EXPIRE',KEYS[1],172800)
 redis.call('ZADD',KEYS[2],now,ARGV[4])
@@ -46,9 +46,15 @@ export function createGeoBudget({
           ],
         });
         signal?.throwIfAborted();
+        if (Number(result) !== 1) {
+          const reason = Number(result) === -1 ? 'DAILY_LIMIT' :
+            Number(result) === -2 ? 'RATE_LIMIT' : 'RESERVATION_DENIED';
+          console.warn('[GEO]', reason, { dailyLimit, rateLimit, credits });
+        }
         return Number(result) === 1;
       } catch (e) {
         signal?.throwIfAborted();
+        console.warn('[GEO] REDIS_EVAL_FAILED');
         return false;
       }
     },

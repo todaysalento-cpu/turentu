@@ -18,15 +18,27 @@ export function createDistanceGeo({
 } = {}) {
   const enabled =
     env.GEO_FALLBACK_ENABLED === 'true' && !!env.GEOAPIFY_API_KEY?.trim();
+  console.info('[GEO] CONFIG', {
+    google: Boolean(env.GOOGLE_MAPS_API_KEY?.trim()),
+    geoapify: Boolean(env.GEOAPIFY_API_KEY?.trim()),
+    fallback: enabled, redis: Boolean(env.REDIS_URL)
+  });
   let budget;
   async function reserve(...args) {
     const { redisClient, ensureRedisReady } = await import('../../redis.js');
-    await ensureRedisReady();
-    budget ??= createGeoBudget({
+    try { await ensureRedisReady(); }
+    catch (error) {
+      console.warn('[GEO] REDIS_NOT_READY');
+      throw error;
+    }
+    try { budget ??= createGeoBudget({
       redisClient,
       dailyLimit: Number(env.GEOAPIFY_DAILY_CREDIT_LIMIT ?? 2500),
       rateLimit: Number(env.GEOAPIFY_REQUESTS_PER_SECOND ?? 4),
-    });
+    }); } catch (error) {
+      console.warn('[GEO] INVALID_BUDGET_CONFIG');
+      throw error;
+    }
     return budget.authorizeFallback(...args);
   }
   const google = {
@@ -61,8 +73,11 @@ export function createDistanceGeo({
         'OVER_DAILY_LIMIT',
         'UNKNOWN_ERROR',
       ];
-      if (transient.includes(d?.status) || transient.includes(element?.status))
+      const reason = transient.find(x => x === d?.status || x === element?.status);
+      if (reason) {
+        console.warn('[GEO] GOOGLE_' + reason);
         throw unavailable();
+      }
       if (d?.status !== 'OK' || element?.status !== 'OK') return null;
       return {
         distanceMeters: element.distance?.value,

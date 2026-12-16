@@ -43,3 +43,16 @@ test('invalid config and cancellation', async () => {
     createGeoBudget().authorizeFallback('route', {}, { signal: c.signal }),
   );
 });
+test('daily and rate denials remain blocked, Redis errors stay private', async t => {
+  const log = t.mock.method(console,'warn',()=>{});
+  for (const [result,reason] of [[-1,'DAILY_LIMIT'],[-2,'RATE_LIMIT'],[null,'REDIS_EVAL_FAILED']]) {
+    const b=createGeoBudget({redisClient:{isReady:true,eval:async()=>{
+      if(result===null) throw Error('private-example');
+      return result;
+    }}});
+    assert.equal(await b.authorizeFallback('route',{}),false);
+    const line=JSON.stringify(log.mock.calls.at(-1).arguments);
+    assert.ok(line.includes(reason));
+    assert.ok(!line.includes('private-example'));
+  }
+});

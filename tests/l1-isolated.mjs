@@ -321,4 +321,41 @@ console.log('PASS vincoli Render, attiva, esclusa, verso inverso, ruolo, livello
 await db.exec("UPDATE popbus_direttrici_livello SET attiva=false WHERE livello='L2'");
 assert.equal((await saved()).ok,false);
 console.log('PASS collaudo escluso, assegnazione esatta, rivalidazione A/R, revoca');
+// I riferimenti territoriali non sostituiscono una direttrice revocata.
+process.env.POPBUS_NODI_DOMANDA='L1:1>2;L2:1>2,3;L2:3>1;L3:1>2';
+await db.exec(`ALTER TABLE nodi_territoriali ADD COLUMN posizione geography;
+ UPDATE nodi_territoriali n SET posizione=f.posizione FROM pixel_fermate f WHERE f.nodo_territoriale_id=n.id;
+ UPDATE eventi SET data_inizio=now()+interval '140 hours',data_fine=now()+interval '142 hours';`);
+assert.deepEqual(await findLevel(55),[]);
+await db.exec('DELETE FROM popbus_direttrici_livello');
+for(const [km,l] of [[24,'L1'],[55,'L2'],[170,'L3']]){
+ const [pair]=await findLevel(km);
+ assert.equal(pair.livello,l);
+ assert.equal(pair.salita.riferimento_nodo,true);
+ assert.equal(pair.discesa.fermata_id,null);
+ assert.match(pair.salita.nome,/punto da definire/);
+}
+assert.deepEqual(await findLevel(55,{origine:b,destinazione:a}),[]);
+assert.deepEqual(await findLevel(55,{route:async()=>null}),[]);
+assert.deepEqual(await findLevel(55,{destinazione:e}),[]);
+assert.equal((await findLevel(55,{destinazione:e,eventoId:117})).length,1);
+assert.equal((await findLevel(55,{origine:e,destinazione:a,eventoId:117,verso:'ritorno'})).length,1);
+await db.exec('UPDATE eventi SET data_fine=NULL');
+assert.deepEqual(await findLevel(55,{origine:e,destinazione:a,eventoId:117,verso:'ritorno'}),[]);
+const request={...req3,slots:[{...slot,start_datetime:timed(35)}]};
+const receipt=await send(request);
+assert.equal(receipt.code,200);
+assert.equal(receipt.data.confermata,false);
+assert.equal((await send(request)).code,409);
+const demandId=receipt.data.pending[0].id;
+const demand=(await db.query('SELECT r.*,public.popbus_punti_operativi(r) ok FROM richieste_pop_bus r WHERE id=$1',[demandId])).rows[0];
+assert.equal(demand.ok,false);
+assert.equal(demand.territorio_snapshot.solo_nodi,true);
+assert.equal(demand.origine_fermata_id,null);
+assert.equal(demand.destinazione_fermata_id,null);
+assert.equal(await verificaTerritorio(pool,stripe,demandId),'in_attesa');
+await assert.rejects(db.query('INSERT INTO pagamenti VALUES($1)',[demand.payment_intent_id]),/NON_VALIDATO/);
+delete process.env.POPBUS_NODI_DOMANDA;
+assert.deepEqual(await findLevel(55),[]);
+console.log('PASS domanda su nodi L1/L2/L3, verso, revoca, evento, carta, retry e incasso bloccato');
 await db.close();

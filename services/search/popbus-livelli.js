@@ -1,3 +1,4 @@
+import { nodiDomanda } from './popbus-nodi-domanda.js';
 import { classePercorrenza, QUALITA_PERCORRENZA } from '../popbus/v2/model.js';
 import { getDurataDistanza } from '../../utils/maps.util.js';
 
@@ -5,7 +6,8 @@ export const livelloPerKm = km => ({ BASSA:'L1', MEDIA:'L2', LUNGA:'L3' })[class
 export const livelliAttivi = () => process.env.POPBUS_LIVELLI_V3==='1' && process.env.POPBUS_PUNTI_PROVVISORI==='1';
 
 const point = (r,role) => ({
-  nome:r[role+'_id']==null ? r[role+'_nome'] : r[role+'_nome']+' · '+r.livello, lat:r[role+'_lat'], lon:r[role+'_lon'],
+  ...(r.solo_nodi && {riferimento_nodo:true}),
+  nome:r.solo_nodi ? r[role+'_nome']+' · '+r.livello+' · Zona indicativa, punto da definire' : r[role+'_id']==null ? r[role+'_nome'] : r[role+'_nome']+' · '+r.livello, lat:r[role+'_lat'], lon:r[role+'_lon'],
   nodo_territoriale_id:String(r[role]), fermata_id:r[role+'_id']==null?null:String(r[role+'_id']),
   verificata:r[role+'_ok'], da_confermare:!r[role+'_ok'], livello:r.livello
 });
@@ -26,6 +28,11 @@ export async function cercaLivelli({pool,origine,destinazione,distanzaKm,partenz
     ORDER BY a.verificata DESC,b.verificata DESC,a.origine,b.destinazione LIMIT 8`,
     [livello,verso==='ritorno'?eventoId:null,verso==='andata'?eventoId:null,
      origine.lon,origine.lat,destinazione.lon,destinazione.lat]);
+  if (!rows.length && !process.env.POPBUS_L1_PAIRS?.trim() &&
+      [origine.lon,origine.lat,destinazione.lon,destinazione.lat].every(Number.isFinite)) {
+    rows.push(...await nodiDomanda(pool,livello,eventoId,verso,
+      [origine.lon,origine.lat,destinazione.lon,destinazione.lat]));
+  }
   const pairs=[];
   for(const r of rows){
     const salita=point(r,'origine'),discesa=point(r,'destinazione');
@@ -49,4 +56,10 @@ export async function rileggiLivello(client,livello,a,b,event,verso){
   const {rows}=await client.query(sql+' AND a.origine=$4 AND b.destinazione=$5',
     [livello,verso==='ritorno'?event:null,verso==='ritorno'?null:event,a,b]);
   return rows.length===1 ? {livello,salita:point(rows[0],'origine'),discesa:point(rows[0],'destinazione')} : null;
+}
+
+export async function rileggiDomanda(client,livello,a,b,event,verso) {
+  if(process.env.POPBUS_L1_PAIRS?.trim())return null;
+  const [r]=await nodiDomanda(client,livello,event,verso,null,[a,b]);
+  return r ? {livello,solo_nodi:true,salita:point(r,'origine'),discesa:point(r,'destinazione')} : null;
 }

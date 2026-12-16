@@ -1346,7 +1346,7 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
                     fermate_pixel_popbus: { salita, discesa },
                     fermate_catalogo_prenotabili: true,
                     ...(pair.livello && { livello_popbus:pair.livello, fermate_selezionabili:null,
-                        pixel_fermate_disponibili:Boolean(salita.fermata_id && discesa.fermata_id),pixel_stato:'punti_proposti' }),
+                        pixel_fermate_disponibili:Boolean(salita.fermata_id && discesa.fermata_id),pixel_stato:salita.riferimento_nodo?'zone_indicative':'punti_proposti' }),
                     l1_selezione: strictL1 && !pair.livello, stato_territoriale: pair.stato_territoriale,
                     ...(richiesta.evento_id && { evento_id: richiesta.evento_id, evento_tratta: versoEvento }),
                     tratta_catalogo_km: pair.distanza_tratta_km,

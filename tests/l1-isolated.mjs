@@ -358,4 +358,29 @@ await assert.rejects(db.query('INSERT INTO pagamenti VALUES($1)',[demand.payment
 delete process.env.POPBUS_NODI_DOMANDA;
 assert.deepEqual(await findLevel(55),[]);
 console.log('PASS domanda su nodi L1/L2/L3, verso, revoca, evento, carta, retry e incasso bloccato');
+process.env.POPBUS_PUGLIA_DOMANDA='1';
+const {rileggiDomanda}=await import('../services/search/popbus-livelli.js');
+for(const [km,level] of [[24,'L1'],[55,'L2'],[170,'L3']]){
+ const [pair]=await findLevel(km);
+ assert.equal(pair?.livello,level);
+ assert.equal(pair.stato_territoriale,'provvisorio');
+ assert.equal(pair.salita.fermata_id,null);
+ assert.equal((await rileggiDomanda(db,level,1,2,null,'andata'))?.solo_nodi,true);
+}
+assert.equal((await findLevel(55,{destinazione:e,eventoId:117})).length,1);
+assert.deepEqual(await findLevel(55,{origine:e,destinazione:a,eventoId:117,verso:'ritorno'}),[]);
+await db.exec("UPDATE eventi SET data_fine=data_inizio+interval '2 hours'");
+assert.equal((await findLevel(55,{origine:e,destinazione:a,eventoId:117,verso:'ritorno'})).length,1);
+assert.deepEqual(await findLevel(55,{destinazione:e}),[]);
+await db.exec("UPDATE pixel_fermate_tratte SET stato='esclusa' WHERE origine_nodo_id=1 AND destinazione_nodo_id=2");
+assert.deepEqual(await findLevel(55),[]);
+assert.equal(await rileggiDomanda(db,'L2',1,2,null,'andata'),null);
+assert.equal((await findLevel(55,{origine:b,destinazione:a})).length,1);
+const tiggiano={lat:39.903,lon:18.366},tricase={lat:39.9302,lon:18.3584};
+await db.exec("UPDATE nodi_territoriali SET posizione=ST_GeogFromText('POINT(18.366 39.903)') WHERE id=1; UPDATE nodi_territoriali SET posizione=ST_GeogFromText('POINT(18.3584 39.9302)') WHERE id=2");
+assert.equal((await findLevel(4,{origine:tiggiano,destinazione:tricase}))[0]?.livello,'L1');
+await db.exec("UPDATE nodi_territoriali SET posizione=ST_GeogFromText('POINT(16.60 40.66)') WHERE id=1");
+assert.equal(await rileggiDomanda(db,'L1',1,2,null,'andata'),null);
+delete process.env.POPBUS_PUGLIA_DOMANDA;
+console.log('PASS Puglia, tre livelli, eventi A/R, esclusione, inversa, Tiggiano simulato, fuori regione');
 await db.close();

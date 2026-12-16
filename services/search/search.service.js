@@ -445,7 +445,12 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
         { lat: destLat, lon: destLon }
     );
 
-    const distanzaKm = info.distanzaKm || 1;
+    if (!Number.isFinite(info?.distanzaKm) || info.distanzaKm <= 0 ||
+        !Number.isFinite(info.durataMs) || info.durataMs <= 0) {
+        console.warn('[SEARCH] Routing stradale non disponibile');
+        return [];
+    }
+    const distanzaKm = info.distanzaKm;
     const distanzaMetri = distanzaKm * 1000;
 
     // -------------------------------------------------

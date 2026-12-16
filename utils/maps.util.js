@@ -1,3 +1,4 @@
+import {createDistanceGeo} from '../services/geo/geo-distance.service.js';
 import fetch from "node-fetch";
 import { reservePixelRoutingRequest } from './pixel-routing-budget.js';
 
@@ -99,37 +100,24 @@ export async function getRouteGeometry(origine, destinazione, {
 // =========================
 // DISTANZA + DURATA
 // =========================
+const roadDistance=createDistanceGeo({fetchImpl:fetch});
+const inFlight=new Map();
 export async function getDurataDistanza(origine, destinazione) {
-  if (!GOOGLE_MAPS_API_KEY) return { durataMs: 0, distanzaKm: 0 };
-
-  const o = normalizeCoord(origine);
-  const d = normalizeCoord(destinazione);
-  if (!o || !d) return { durataMs: 0, distanzaKm: 0 };
-
-  const key = makeCacheKey(o, d);
-  const cached = mapsCache.get(key);
-  if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) return cached;
-
-  try {
-    const url = `https://maps.googleapis.com/maps/api/distancematrix/json?units=metric&origins=${o.lat},${o.lon}&destinations=${d.lat},${d.lon}&key=${GOOGLE_MAPS_API_KEY}`;
-    const res = await fetch(url);
-    const data = await res.json();
-    const element = data.rows?.[0]?.elements?.[0];
-
-    if (!element || element.status !== "OK") return { durataMs: 0, distanzaKm: 0 };
-
-    const result = {
-      durataMs: (element.duration?.value ?? 0) * 1000,
-      distanzaKm: (element.distance?.value ?? 0) / 1000,
-      timestamp: Date.now(),
-    };
-
-    mapsCache.set(key, result);
+  const o=normalizeCoord(origine), d=normalizeCoord(destinazione);
+  if (!o || !d) return {durataMs:0,distanzaKm:0};
+  const key=makeCacheKey(o,d);
+  const cached=mapsCache.get(key);
+  if (cached && Date.now()-cached.timestamp<CACHE_TTL_MS) return cached;
+  if (inFlight.has(key)) return inFlight.get(key);
+  const pending=roadDistance(o,d).then(metrics=>{
+    if (!(metrics.distanzaKm>0 && metrics.durataMs>0)) return metrics;
+    const result={...metrics,timestamp:Date.now()};
+    if(mapsCache.size>=5000) mapsCache.delete(mapsCache.keys().next().value);
+    mapsCache.set(key,result);
     return result;
-  } catch (e) {
-    console.error("Errore getDurataDistanza:", e.message);
-    return { durataMs: 0, distanzaKm: 0 };
-  }
+  }).finally(()=>inFlight.delete(key));
+  inFlight.set(key,pending);
+  return pending;
 }
 
 // =========================

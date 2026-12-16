@@ -9,7 +9,7 @@ test('reservation arguments and route cost', async () => {
       isReady: true,
       eval: async (lua, o) => {
         assert.deepEqual(o.arguments.slice(0, 3), ['10', '2500', '4']);
-        assert.equal(o.keys.length, 2);
+        assert.equal(o.keys.length, 3);
         return 1;
       },
     },
@@ -55,4 +55,17 @@ test('daily and rate denials remain blocked, Redis errors stay private', async t
     assert.ok(line.includes(reason));
     assert.ok(!line.includes('private-example'));
   }
+});
+test('standard drive settles once, distance thresholds and invalid responses',async()=>{
+ for(const [meters,refund] of [[53503,9],[499999,9],[500000,8],[1000000,7],[0,0],[NaN,0],[4500000,0]]){
+  const calls=[], input={};
+  const b=createGeoBudget({redisClient:{isReady:true,eval:async(lua,args)=>{calls.push(args);return 1;}}});
+  assert.equal(await b.authorizeFallback('route',input),true);
+  await Promise.all([b.settleDrive(input,meters),b.settleDrive(input,meters)]);
+  assert.equal(calls.length,refund?2:1);
+  if(refund){
+   assert.equal(calls[0].keys[2],calls[1].keys[1]);
+   assert.equal(calls[1].arguments[0],String(refund));
+  }
+ }
 });

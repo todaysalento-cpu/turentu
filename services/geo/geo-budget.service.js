@@ -13,6 +13,16 @@ redis.call('HSET',KEYS[1],'day',day,'used',used+tonumber(ARGV[1]))
 redis.call('EXPIRE',KEYS[1],172800)
 redis.call('ZADD',KEYS[2],now,ARGV[4])
 redis.call('PEXPIRE',KEYS[2],2000)
+if KEYS[3] then redis.call('SET',KEYS[3],day,'EX',120) end
+return 1`;
+// Only settle once, using the day captured by Redis on reservation.
+const SETTLE = `
+local day=redis.call('GET',KEYS[2])
+if not day or day~=redis.call('HGET',KEYS[1],'day') then return 0 end
+local amount=tonumber(ARGV[1])
+if amount>tonumber(redis.call('HGET',KEYS[1],'used') or '0') then return 0 end
+redis.call('DEL',KEYS[2])
+redis.call('HINCRBY',KEYS[1],'used',-amount)
 return 1`;
 import { randomUUID } from 'node:crypto';
 export function createGeoBudget({
@@ -28,16 +38,33 @@ export function createGeoBudget({
     rateLimit < 1
   )
     throw Error('GEO_BUDGET_INVALID_CONFIG');
+  const pending = new WeakMap();
   const supported = new Set(['autocomplete', 'geocode', 'reverse', 'route']);
   return {
+    // Standard two-waypoint drive only. No options or alternative routes.
+    // https://apidocs.geoapify.com/docs/routing/routing/
+    async settleDrive(input, meters) {
+      const token=pending.get(input);
+      if (!token) return;
+      pending.delete(input);
+      if (!Number.isFinite(meters) || meters<=0) return;
+      const unused=9-Math.floor(meters/500000);
+      if (unused<=0) return;
+      try {
+        await redisClient.eval(SETTLE,{keys:[prefix+':daily',token],arguments:[String(unused)]});
+      } catch {
+        console.warn('[GEO] SETTLEMENT_FAILED');
+      }
+    },
     async authorizeFallback(operation, input, { signal } = {}) {
       signal?.throwIfAborted();
       if (!supported.has(operation) || !redisClient?.isReady) return false;
-      // Conservative provisional reservation; verify actual provider billing before enabling.
+      const token = operation==='route' && input && typeof input==='object'
+        ? prefix+':hold:'+randomUUID() : null;
       const credits = operation === 'route' ? 10 : 1;
       try {
         const result = await redisClient.eval(LUA, {
-          keys: [prefix + ':daily', prefix + ':rate'],
+          keys: [prefix + ':daily', prefix + ':rate', ...(token ? [token] : [])],
           arguments: [
             String(credits),
             String(dailyLimit),
@@ -51,6 +78,7 @@ export function createGeoBudget({
             Number(result) === -2 ? 'RATE_LIMIT' : 'RESERVATION_DENIED';
           console.warn('[GEO]', reason, { dailyLimit, rateLimit, credits });
         }
+        if (token && Number(result)===1) pending.set(input,token);
         return Number(result) === 1;
       } catch (e) {
         signal?.throwIfAborted();

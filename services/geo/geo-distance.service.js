@@ -97,10 +97,8 @@ export function createDistanceGeo({
   return async (origin, destination) => {
     if (!valid(origin) || !valid(destination)) return noRoute();
     try {
-      const { data, provider } = await gateway.execute('route', {
-        origin,
-        destination,
-      });
+      const input={origin,destination};
+      const { data, provider } = await gateway.execute('route', input);
       if (
         !Number.isFinite(data?.distanceMeters) ||
         data.distanceMeters <= 0 ||
@@ -108,6 +106,7 @@ export function createDistanceGeo({
         data.durationSeconds <= 0
       )
         return noRoute();
+      if (provider==='geoapify' && budget) await budget.settleDrive(input,data.distanceMeters);
       return {
         distanzaKm: data.distanceMeters / 1000,
         durataMs: data.durationSeconds * 1000,

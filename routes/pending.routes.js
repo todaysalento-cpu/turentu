@@ -520,6 +520,12 @@ router.post('/:id/accetta', async (req, res) => {
         );
       }
 
+      // PRODUCTION_WALLET_ACCEPTANCE_INTEGRITY_V3
+      // Conserva il riferimento prima di sostituire
+      // l'oggetto corsa con il risultato PostgreSQL.
+      const prenotazioneCreataInternamenteId =
+        corsa.prenotazioneCreataId ?? null;
+
       let nuovaPrenotazione = null;
       if (!prenotazioneEffettuata) {
           console.log(`🎟 [ACCETTA] Effettuazione prenotazione per corsa ID: ${corsa.id}, posti: ${pRow.posti_richiesti}`);
@@ -561,7 +567,12 @@ router.post('/:id/accetta', async (req, res) => {
 
       // Usa l'ID effettivamente restituito dall'INSERT, evitando selezioni ambigue.
       // Per i percorsi legacy che creano internamente la prenotazione resta il fallback.
-      let prenotazioneId = nuovaPrenotazione?.id ?? null;
+      let prenotazioneId =
+        nuovaPrenotazione?.id ??
+        (pRow.tipo_corsa === 'privata'
+          ? prenotazioneCreataInternamenteId
+          : null) ??
+        null;
       // La prima condivisibile crea la prenotazione dentro createCorsaFromPending.
       // Recupera il riferimento deterministico dello snapshot Modello A,
       // non l'ultima prenotazione del cliente (potenzialmente ambigua).
@@ -609,9 +620,38 @@ router.post('/:id/accetta', async (req, res) => {
           failWallet('WALLET_ACCEPTANCE_SERVICE_UNSUPPORTED');
         }
 
-        if(!nuovaPrenotazione?.id ||
-           String(nuovaPrenotazione.id) !== String(prenotazioneId)) {
+        // PRODUCTION_WALLET_ACCEPTANCE_INTEGRITY_V2
+        const exactBookingId =
+          nuovaPrenotazione?.id ??
+          prenotazioneCreataInternamenteId;
+
+        if (
+          !Number.isSafeInteger(Number(exactBookingId)) ||
+          Number(exactBookingId) <= 0 ||
+          String(exactBookingId) !== String(prenotazioneId)
+        ) {
           failWallet('WALLET_ACCEPTANCE_BOOKING_REQUIRED');
+        }
+
+        const exactBooking = await client.query(
+          `SELECT id, cliente_id, corsa_id,
+                   ar_group_id, ar_tratta
+            FROM public.prenotazioni
+            WHERE id=$1
+            FOR UPDATE NOWAIT`,
+          [exactBookingId]
+        );
+
+        const exactRow = exactBooking.rows[0];
+
+        if (
+          exactBooking.rowCount !== 1 ||
+          String(exactRow.cliente_id) !== String(pRow.cliente_id) ||
+          String(exactRow.corsa_id) !== String(corsa.id) ||
+          exactRow.ar_group_id != null ||
+          exactRow.ar_tratta != null
+        ) {
+          failWallet('WALLET_ACCEPTANCE_BOOKING_MISMATCH');
         }
 
         const reference = String(pRow.request_id || '');
@@ -695,7 +735,11 @@ router.post('/:id/accetta', async (req, res) => {
         }
 
         prezzoConfermato = frozen.rows[0].prezzo_totale;
-        nuovaPrenotazione.prezzo_totale = prezzoConfermato;
+        // PRODUCTION_WALLET_ACCEPTANCE_INTEGRITY_V41
+        nuovaPrenotazione = {
+          ...exactRow,
+          prezzo_totale: prezzoConfermato
+        };
 
       }
       // MODELLO A: controlli di coerenza economica prima di registrare il pagamento.

@@ -522,6 +522,14 @@ export async function createCorsaFromPending(pending, veicolo, client, isPopBus 
             }
         );
         
+        // PRODUCTION_WALLET_ACCEPTANCE_INTEGRITY_V2
+        Object.defineProperty(corsa, 'prenotazioneCreataId', {
+          value: prenotazione.id,
+          enumerable: false,
+          writable: false,
+          configurable: false
+        });
+
         if (trattaInizialeId) {
           await client.query(`UPDATE public.corse_tratte SET prima_prenotazione_id=$1
             WHERE id=$2 AND corsa_id=$3`, [prenotazione.id, trattaInizialeId, corsa.id]);

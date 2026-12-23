@@ -56,7 +56,7 @@ function fake({enabled=false,approved=true,failUpload=false}={}){
       v.commercial_enabled=false;v.verification_status=null;return result([]);
     }
     if(sql.startsWith('UPDATE public.veicolo SET stato_verifica')){
-      v.verification_status=p[1];if(p[1]!=='verificato')v.commercial_enabled=false;return result([]);
+      assert.equal(p[2],p[1]==='verificato');v.verification_status=p[1];if(!p[2])v.commercial_enabled=false;return result([]);
     }
     if(sql.startsWith('UPDATE public.veicolo SET abilitato_commercialmente=$2')){
       v.commercial_enabled=p[1];return result([]);

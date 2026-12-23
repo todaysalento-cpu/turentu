@@ -97,8 +97,8 @@ export async function setVerification(db,id,status) {
     (!state.veicolo.documents_approved || !String(state.veicolo.license_number??'').trim() ||
      !String(state.veicolo.license_city??'').trim())) deny('NCC_DOCUMENTS_OR_LICENSE_INCOMPLETE');
   await db.query(`UPDATE public.veicolo SET stato_verifica=$2,
-    abilitato_commercialmente=CASE WHEN $2='verificato' THEN abilitato_commercialmente ELSE false END
-    WHERE id=$1`,[id,status]);
+    abilitato_commercialmente=CASE WHEN $3::boolean THEN abilitato_commercialmente ELSE false END
+    WHERE id=$1`,[id,status,status==='verificato']);
   return commercialState(db,id);
 }
 export async function setCommercialEnabled(db,id,body) {

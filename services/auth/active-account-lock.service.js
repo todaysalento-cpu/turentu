@@ -41,7 +41,7 @@ export async function lockActiveAccountTx(client,userId){
   }
 
   const result = await client.query(`
-    SELECT id,eliminato_il
+    SELECT id,eliminato_il,ambiente_operativo
     FROM public.utente
     WHERE id=$1
     FOR UPDATE NOWAIT
@@ -62,4 +62,32 @@ export async function lockActiveAccountTx(client,userId){
   }
 
   return result.rows[0];
+}
+
+
+// COMMERCIAL_FINANCIAL_GUARD_V1
+
+export async function lockCommercialAccountTx(
+  client,userId
+){
+  const account=await lockActiveAccountTx(
+    client,userId
+  );
+
+  if(
+    !['produzione','non_classificato']
+      .includes(account.ambiente_operativo)
+  ){
+    throw Object.assign(
+      new Error(
+        'Account non abilitato alle operazioni commerciali'
+      ),
+      {
+        code:'ACCOUNT_COMMERCIAL_DISABLED',
+        status:403
+      }
+    );
+  }
+
+  return account;
 }

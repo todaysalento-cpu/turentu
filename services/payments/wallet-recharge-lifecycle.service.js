@@ -6,7 +6,8 @@ import {
 } from './money.service.js';
 
 import {
-  lockActiveAccountTx
+  lockActiveAccountTx,
+  lockCommercialAccountTx
 } from '../auth/active-account-lock.service.js';
 
 // WALLET_RECHARGE_LIFECYCLE_V1
@@ -68,7 +69,7 @@ export async function prepareWalletRechargeTx(
     deny('RECHARGE_AMOUNT_INVALID',400);
   }
 
-  await lockActiveAccountTx(client,userId);
+  await lockCommercialAccountTx(client,userId);
 
   const inserted=await client.query(`
     INSERT INTO public.wallet_ricariche (

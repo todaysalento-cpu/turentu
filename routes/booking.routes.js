@@ -1,6 +1,6 @@
 
 import {
-  lockActiveAccountTx
+  lockCommercialAccountTx
 } from '../services/auth/active-account-lock.service.js';
 
 // ACTIVE_ACCOUNT_FINANCIAL_LOCK_V1
@@ -511,7 +511,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
       transaction = true;
     }
 
-    await lockActiveAccountTx(client,req.user.id);
+    await lockCommercialAccountTx(client,req.user.id);
     const approvedCommercialIds = await assertCommercialBooking(client, [quotation]);
     if (quotation.is_pool === true) slot.veicoli_pool_ids = approvedCommercialIds[0];
     const pixelValidated = isPopbusSlot(slot) ? await validatePixelStops(client, slot, quotation) : null;
@@ -1262,7 +1262,7 @@ router.post(['/ar/payment-intents', '/ar/private-test/payment-intents', '/ar/pri
     client = await pool.connect();
     await client.query('BEGIN');
     transaction = true;
-    await lockActiveAccountTx(client,req.user.id);
+    await lockCommercialAccountTx(client,req.user.id);
     await client.query(
       `INSERT INTO public.ar_gruppi
        (id, cliente_id, stato, expires_at, andata_tipo, ritorno_tipo, prezzo_andata_cents, prezzo_ritorno_cents)
@@ -1422,7 +1422,7 @@ router.post('/ar/popbus/payment-intents', authMiddleware, async (req, res) => {
     }
     client = await pool.connect();
     await client.query('BEGIN');
-    await lockActiveAccountTx(client,req.user.id);
+    await lockCommercialAccountTx(client,req.user.id);
     const approvedPools = await assertCommercialBooking(client, legs.map(x => x.quote));
     legs.forEach((x,i) => { x.quote = {...x.quote, veicoli_pool_ids: approvedPools[i]}; });
     const staged = [];

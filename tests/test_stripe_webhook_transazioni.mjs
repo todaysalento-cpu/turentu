@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 
 const file = process.argv[2] || 'routes/stripe-webhook.js';
 const source = fs.readFileSync(file, 'utf8');
-const code = source.replace(/^import .*;\s*$/gm, '').replace(/^export \{ router \};?\s*$/gm, '');
+const code = source.replace(/^import\s+[\s\S]*?;\s*$/gm, '').replace(/^export \{ router \};?\s*$/gm, '');
 const secret = 'whsec_test_isolato_turentu';
 const key = 'sk_test_isolato';
 

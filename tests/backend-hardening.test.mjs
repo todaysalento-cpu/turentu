@@ -49,55 +49,85 @@ test('database: nessuna credenziale fallback e TLS non aggirabile dalla URL', as
 test('router admin: blocca anonimi e clienti prima di qualsiasi endpoint', async () => {
   const secret = 'isolated-admin-test-secret';
   const auth = await isolated('middleware/auth.js', {
-    jsonwebtoken: { default: jwt }, '../config/security.js': { JWT_SECRET: secret },
+    jsonwebtoken: { default: jwt },
+    '../config/security.js': { JWT_SECRET: secret },
+    './account-exists.js': {
+      accountExists: async id => Number(id) === 1
+    },
   });
   const dependencies = {
     express: { default: express }, '../../middleware/auth.js': auth,
   };
-  for (const name of ['dashboard', 'pagamenti', 'gestione', 'report', 'impostazioni', 'notifications', 'veicoli', 'corse', 'pending', 'live']) {
+  for (const name of ['dashboard', 'pagamenti', 'gestione', 'report', 'impostazioni', 'notifications', 'veicoli', 'corse', 'pending', 'live', 'event-sources', 'event-image-jobs', 'pixel-worker', 'notification-campaigns', 'procaccio', 'event-images']) {
     dependencies[`./${name}.routes.js`] = { default: express.Router() };
   }
   const { default: router } = await isolated('routes/admin/index.js', dependencies);
   const guards = router.stack.slice(0, 2).map(layer => layer.handle);
-  function authorize(token) {
+  async function authorize(token) {
     let status = 200, calls = 0;
     const req = { headers: token ? { authorization: `Bearer ${token}` } : {} };
     const res = { status(code) { status = code; return this; }, json() {} };
-    guards[0](req, res, () => guards[1](req, res, () => calls++));
+    await guards[0](req, res, () => guards[1](req, res, () => calls++));
     return { status, calls };
   }
-  assert.deepEqual(authorize(), { status: 401, calls: 0 });
-  assert.deepEqual(authorize(jwt.sign({ id: 1, role: 'cliente' }, secret)), { status: 403, calls: 0 });
-  assert.deepEqual(authorize(jwt.sign({ id: 1, role: 'admin' }, 'wrong')), { status: 401, calls: 0 });
+  assert.deepEqual(await authorize(), { status: 401, calls: 0 });
+  assert.deepEqual(await authorize(jwt.sign({ id: 1, role: 'cliente' }, secret)), { status: 403, calls: 0 });
+  assert.deepEqual(await authorize(jwt.sign({ id: 1, role: 'admin' }, 'wrong')), { status: 401, calls: 0 });
+  assert.deepEqual(
+    await authorize(jwt.sign({ id: 2, role: 'admin' }, secret)),
+    { status: 401, calls: 0 }
+  );
+
   for (const role of ['admin', 'Admin']) {
-    assert.deepEqual(authorize(jwt.sign({ id: 1, role }, secret)), { status: 200, calls: 1 });
+    assert.deepEqual(await authorize(jwt.sign({ id: 1, role }, secret)), { status: 200, calls: 1 });
   }
 });
 
-async function paymentsFixture({ rows, intent, failedCommit = false } = {}) {
+async function paymentsFixture({
+    rows,
+    intent,
+    failedCommit = false,
+    rejectedCommit = false,
+    rideState = 'completata',
+    failedRollback = false
+  } = {}) {
   const payment = { id: 7, stato: 'autorizzazione', importo: '10.00', prezzo_totale: '10.00', currency: 'eur', stripe_payment_intent: 'pi_test' };
   const queries = [], accounting = [], calls = [];
-  let released = false;
+  let released = false, discarded = false;
   const client = {
     async query(sql, params) {
       queries.push({ sql, params });
-      if (sql.includes('FROM public.corse')) return { rows: [{ id: 4 }] };
+      if (sql.includes('FROM public.corse')) return { rows: [{ id: 4, stato: rideState }] };
       if (sql.includes('FROM public.pagamenti p')) return { rows: rows ?? [payment] };
-      if (sql === 'COMMIT' && failedCommit) throw new Error('commit failed');
+      if (sql === 'COMMIT' && failedCommit) {
+        throw new Error('commit failed');
+      }
+
+      if (sql === 'COMMIT') {
+        return {
+          command: rejectedCommit ? 'ROLLBACK' : 'COMMIT',
+          rows: []
+        };
+      }
+
+      if (sql === 'ROLLBACK' && failedRollback) {
+        throw new Error('rollback failed');
+      }
       return { rows: [], rowCount: 1 };
     },
-    release() { released = true; },
+    release(discard) { released = true; discarded = discard === true; },
   };
   const module = await isolated('services/payments/admin-reconciliation.service.js', {
     './contabilizzazione.service.js': { contabilizzaPagamento: async (_, id) => accounting.push(id) },
   });
   const confirmed = {
-    id: 'pi_test', status: 'succeeded', currency: 'eur', amount_received: 1000,
+    id: 'pi_test', status: 'succeeded', currency: 'eur', capture_method: 'manual', amount_received: 1000,
     latest_charge: { payment_intent: 'pi_test', currency: 'eur', status: 'succeeded', amount: 2000, captured: true, amount_captured: 1000, refunded: false, amount_refunded: 0 },
   };
   return {
     payment, confirmed, queries, accounting, calls,
     released: () => released,
+    discarded: () => discarded,
     run: (overrides = {}) => module.reconcileAdminPayment({
       pool: { connect: async () => client },
       stripe: { paymentIntents: { retrieve: async (...args) => { calls.push(args); return intent ?? confirmed; } } },
@@ -126,7 +156,7 @@ test('pagamenti: piu pagamenti richiedono selezione esplicita e non aggiornano i
 test('pagamenti: autorizzazione non acquisita e importo errato non diventano pagati', async () => {
   for (const intent of [
     { id: 'pi_test', status: 'requires_capture', currency: 'eur', amount_received: 0 },
-    { id: 'pi_test', status: 'succeeded', currency: 'eur', amount_received: 999 },
+    { id: 'pi_test', status: 'succeeded', currency: 'eur', capture_method: 'manual', amount_received: 999 },
   ]) {
     const f = await paymentsFixture({ intent });
     await assert.rejects(f.run(), error => error.status === 409);
@@ -150,7 +180,7 @@ test('pagamenti: rimborso assente o parziale non viene dichiarato completo', asy
   for (const refundedAmount of [0, 500]) {
     const f = await paymentsFixture({
       rows: [{ id: 7, stato: 'pagato', importo: 10, currency: 'eur', stripe_payment_intent: 'pi_test' }],
-      intent: { id: 'pi_test', status: 'succeeded', currency: 'eur', amount_received: 1000,
+      intent: { id: 'pi_test', status: 'succeeded', currency: 'eur', capture_method: 'manual', amount_received: 1000,
         latest_charge: { payment_intent: 'pi_test', currency: 'eur', status: 'succeeded', amount: 1000, captured: true, amount_captured: 1000, refunded: false, amount_refunded: refundedAmount } },
     });
     await assert.rejects(f.run({ action: 'rimborso' }), error => error.status === 409);
@@ -161,7 +191,7 @@ test('pagamenti: rimborso assente o parziale non viene dichiarato completo', asy
 test('pagamenti: rimborso completo gia eseguito viene riconciliato, senza chiamate mutative Stripe', async () => {
   const f = await paymentsFixture({
     rows: [{ id: 7, stato: 'pagato', importo: 10, currency: 'eur', stripe_payment_intent: 'pi_test' }],
-    intent: { id: 'pi_test', status: 'succeeded', currency: 'eur', amount_received: 1000,
+    intent: { id: 'pi_test', status: 'succeeded', currency: 'eur', capture_method: 'manual', amount_received: 1000,
       latest_charge: { payment_intent: 'pi_test', currency: 'eur', status: 'succeeded', amount: 1000, captured: true, amount_captured: 1000, refunded: true, amount_refunded: 1000 } },
   });
   assert.equal((await f.run({ action: 'rimborso' })).stato, 'rimborsato');
@@ -171,7 +201,12 @@ test('pagamenti: rimborso completo gia eseguito viene riconciliato, senza chiama
 
 test('pagamenti: errore al commit comporta rollback e release', async () => {
   const f = await paymentsFixture({ failedCommit: true });
-  await assert.rejects(f.run(), /commit failed/);
+  await assert.rejects(
+    f.run(),
+    error => error.status === 503 &&
+      error.code === 'TRANSACTION_COMMIT_REQUIRES_RECONCILIATION'
+  );
+  assert.equal(f.discarded(), true);
   assert.equal(f.queries.at(-1).sql, 'ROLLBACK');
   assert.equal(f.released(), true);
 });
@@ -184,7 +219,9 @@ test('pagamenti: wallet non passa dalla riconciliazione Stripe', async () => {
 });
 
 async function cacheFixture() {
+  // BACKEND_HARDENING_COMPATIBILITY_RC1
   const state = { disponibilita: [], veicoli: [], corse: [], tratte: [], queryCount: 0, connects: 0, released: 0, failRedis: false, onExec: null };
+  state.commercialIds = null;
   const keys = new Map(), sets = new Map();
   const redis = {
     async get(key) { return keys.get(key); },
@@ -226,6 +263,21 @@ async function cacheFixture() {
     },
   };
   const cache = await isolated('services/search/search.cache.js', {
+    '../production-guard/production-guard.repository.js': {
+      getCommercialVehicleIds: async client => {
+        assert.equal(typeof client.query, 'function');
+
+        if (state.commercialIds !== null) {
+          return new Set(state.commercialIds);
+        }
+
+        return new Set([
+          ...state.veicoli.map(v => Number(v.id)),
+          ...state.disponibilita.map(d => Number(d.veicolo_id)),
+          ...state.corse.map(c => Number(c.veicolo_id))
+        ]);
+      }
+    },
     '../../db/db.js': { pool }, ngeohash: { default: ngeohash },
     '@mapbox/polyline': { default: polyline }, '../../redis.js': { redisClient: redis },
   });
@@ -291,4 +343,219 @@ test('cache: preserva disponibile=false senza forzare il turno ad attivo', async
   state.disponibilita = [{ ...availability(1), disponibile: false }];
   await cache.loadCachesUltra(true);
   assert.equal(cache.CacheStore.veicoloToDisponibilita.get(1).disponibile, false);
+});
+
+
+test('RC1 admin: corsa non completata bloccata', async () => {
+  const f = await paymentsFixture({
+    rideState: 'in_corso'
+  });
+
+  await assert.rejects(
+    f.run(),
+    error => error.status === 409
+  );
+
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.accounting.length, 0);
+});
+
+test('RC1 admin: cattura automatica bloccata', async () => {
+  const base = await paymentsFixture();
+
+  const f = await paymentsFixture({
+    intent: {
+      ...base.confirmed,
+      capture_method: 'automatic'
+    }
+  });
+
+  await assert.rejects(
+    f.run(),
+    error => error.status === 409
+  );
+
+  assert.equal(f.accounting.length, 0);
+});
+
+test('RC1 admin: COMMIT rifiutato non restituisce successo', async () => {
+  const f = await paymentsFixture({
+    rejectedCommit: true
+  });
+
+  await assert.rejects(
+    f.run(),
+    error => error.status === 503
+  );
+
+  assert.equal(f.discarded(), true);
+});
+
+test('RC1 admin: rollback fallito scarta connessione', async () => {
+  const f = await paymentsFixture({
+    rideState: 'in_corso',
+    failedRollback: true
+  });
+
+  await assert.rejects(
+    f.run(),
+    error => error.status === 409
+  );
+
+  assert.equal(f.discarded(), true);
+});
+
+test('RC1 admin: pagamento A/R escluso', async () => {
+  const base = await paymentsFixture();
+
+  const f = await paymentsFixture({
+    rows: [{
+      ...base.payment,
+      ar_group_id: 123
+    }]
+  });
+
+  await assert.rejects(
+    f.run(),
+    error => error.status === 409
+  );
+
+  assert.equal(f.calls.length, 0);
+});
+
+
+test('RC1 cache: veicoli non commerciali esclusi', async () => {
+  const { state, cache, keys } = await cacheFixture();
+
+  state.commercialIds = [1];
+  state.veicoli = [{ id: 1 }, { id: 2 }];
+  state.disponibilita = [
+    availability(1),
+    availability(2)
+  ];
+
+  await cache.loadCachesUltra(true);
+
+  assert.equal(cache.CacheStore.veicoliCache.has(1), true);
+  assert.equal(cache.CacheStore.veicoliCache.has(2), false);
+
+  assert.equal(
+    cache.CacheStore.veicoloToDisponibilita.has(1),
+    true
+  );
+
+  assert.equal(
+    cache.CacheStore.veicoloToDisponibilita.has(2),
+    false
+  );
+
+  assert.equal(keys.has('slot:hashes:1'), true);
+  assert.equal(keys.has('slot:hashes:2'), false);
+});
+
+test('RC1 cache: revoca commerciale rimuove veicolo e indici', async () => {
+  const { state, cache, keys, sets } = await cacheFixture();
+
+  state.commercialIds = [1, 2];
+  state.veicoli = [{ id: 1 }, { id: 2 }];
+  state.disponibilita = [
+    availability(1),
+    availability(2)
+  ];
+
+  await cache.loadCachesUltra(true);
+
+  assert.equal(cache.CacheStore.veicoliCache.has(2), true);
+  assert.equal(keys.has('slot:hashes:2'), true);
+
+  state.commercialIds = [1];
+
+  await cache.loadCachesUltra(true);
+
+  assert.equal(cache.CacheStore.veicoliCache.has(2), false);
+  assert.equal(
+    cache.CacheStore.veicoloToDisponibilita.has(2),
+    false
+  );
+  assert.equal(cache.CacheStore.disponibilitaCache.has(2), false);
+  assert.equal(keys.has('slot:hashes:2'), false);
+
+  for (const [key, members] of sets) {
+    if (key.startsWith('slot:in_area:')) {
+      assert.equal(members.has('2'), false);
+    }
+  }
+
+  assert.equal(cache.CacheStore.veicoliCache.has(1), true);
+});
+
+test('RC1 cache: corse e tratte non commerciali escluse', async () => {
+  const { state, cache } = await cacheFixture();
+
+  state.commercialIds = [1];
+  state.veicoli = [{ id: 1 }, { id: 2 }];
+
+  state.corse = [
+    { id: 101, veicolo_id: 1 },
+    { id: 102, veicolo_id: 2 }
+  ];
+
+  state.tratte = [
+    { id: 201, corsa_id: 101, direzione: 'andata' },
+    { id: 202, corsa_id: 102, direzione: 'andata' }
+  ];
+
+  await cache.loadCachesUltra(true);
+
+  assert.equal(cache.CacheStore.corseCache.has(101), true);
+  assert.equal(cache.CacheStore.corseCache.has(102), false);
+
+  assert.equal(cache.CacheStore.tratteCache.has(201), true);
+  assert.equal(cache.CacheStore.tratteCache.has(202), false);
+
+  assert.equal(cache.CacheStore.tratteByCorsa.has(101), true);
+  assert.equal(cache.CacheStore.tratteByCorsa.has(102), false);
+});
+
+test('RC1 auth: account eliminato non autenticabile', async () => {
+  const secret = 'isolated-admin-test-secret';
+  const checked = [];
+
+  const auth = await isolated('middleware/auth.js', {
+    jsonwebtoken: { default: jwt },
+    '../config/security.js': { JWT_SECRET: secret },
+    './account-exists.js': {
+      accountExists: async id => {
+        checked.push(id);
+        return false;
+      }
+    }
+  });
+
+  const req = {
+    headers: {
+      authorization: 'Bearer ' + jwt.sign(
+        { id: 2, role: 'admin' },
+        secret
+      )
+    }
+  };
+
+  let status = 200;
+  let calls = 0;
+
+  const res = {
+    status(code) {
+      status = code;
+      return this;
+    },
+    json() {}
+  };
+
+  await auth.authMiddleware(req, res, () => calls++);
+
+  assert.equal(status, 401);
+  assert.equal(calls, 0);
+  assert.equal(req.user, undefined);
+  assert.deepEqual(checked, [2]);
 });

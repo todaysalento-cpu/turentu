@@ -14,6 +14,30 @@ function deny(code,status=409) {
 
 export async function creditWalletRecharge(client,intent,expectedUserId=null) {
   if (!intent || typeof intent.id !== 'string' || !intent.id.startsWith('pi_')) deny('INVALID_PAYMENT_INTENT',400);
+  // STRIPE_LIVE_MODE_GUARD_V1
+  const stripeKey=process.env.STRIPE_SECRET_KEY || '';
+
+  if(
+    stripeKey.startsWith('sk_live_') &&
+    intent.livemode!==true
+  ){
+    deny('STRIPE_MODE_MISMATCH',409);
+  }
+
+  if(
+    stripeKey.startsWith('sk_test_') &&
+    intent.livemode!==false
+  ){
+    deny('STRIPE_MODE_MISMATCH',409);
+  }
+
+  if(
+    !stripeKey.startsWith('sk_live_') &&
+    !stripeKey.startsWith('sk_test_')
+  ){
+    deny('STRIPE_MODE_UNCONFIGURED',503);
+  }
+
   if (intent.metadata?.tipo !== 'RICARICA_WALLET') deny('INVALID_RECHARGE_TYPE',403);
   const userId=Number(intent.metadata?.clienteId);
   if (!Number.isSafeInteger(userId) || userId<=0 || String(userId)!==String(intent.metadata.clienteId)) deny('INVALID_RECHARGE_USER',403);

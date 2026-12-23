@@ -46,6 +46,38 @@ router.post(
       return res.status(400).send(`Webhook Error: ${err.message}`);
     }
 
+    // STRIPE_LIVE_MODE_GUARD_V1
+    const stripeKey=process.env.STRIPE_SECRET_KEY || '';
+
+    const expectedLive=
+      stripeKey.startsWith('sk_live_');
+
+    const expectedTest=
+      stripeKey.startsWith('sk_test_');
+
+    if(!expectedLive && !expectedTest){
+      return res.status(503).json({
+        error:'STRIPE_MODE_UNCONFIGURED'
+      });
+    }
+
+    if(
+      event.livemode!==expectedLive ||
+      (
+        event.type.startsWith('payment_intent.') &&
+        event.data?.object?.livemode!==expectedLive
+      )
+    ){
+      console.error(
+        '[STRIPE MODE] Evento incompatibile',
+        event.id
+      );
+
+      return res.status(400).json({
+        error:'STRIPE_MODE_MISMATCH'
+      });
+    }
+
     // Le ricariche Wallet hanno una transazione autonoma.
     // Nessuna chiamata Stripe dentro il retry.
     if(event.type==='payment_intent.succeeded' &&

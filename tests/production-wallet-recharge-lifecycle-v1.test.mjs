@@ -19,6 +19,12 @@ import {
   getWalletBalance
 } from '../services/payments/wallet-balance.service.js';
 
+if(
+  !process.env.STRIPE_SECRET_KEY?.startsWith('sk_test_')
+){
+  throw Error('STRIPE TEST OBBLIGATORIO');
+}
+
 const url=new URL(process.env.DATABASE_URL);
 
 if(url.hostname!=='127.0.0.1'){
@@ -73,6 +79,15 @@ test('Wallet Recharge Financial Lifecycle V1',async t=>{
 
     const userId=Number(users[0].id);
     const otherId=Number(users[1].id);
+
+    const classified=await c.query(
+      "UPDATE public.utente SET ambiente_operativo='produzione' WHERE id=ANY($1::int[]) AND ambiente_operativo='test' AND eliminato_il IS NULL RETURNING id",
+      [[userId,otherId]]
+    );
+
+    assert.equal(classified.rowCount,2);
+
+    console.log('ACCOUNT SINTETICI CLASSIFICATI NELLA TRANSAZIONE');
 
     const key=randomUUID();
     const amountCents=2000;
@@ -133,6 +148,7 @@ test('Wallet Recharge Financial Lifecycle V1',async t=>{
 
       intent={
         id:'pi_test_'+randomUUID().split(String.fromCharCode(45)).join(String()),
+        livemode:false,
         currency:'eur',
         amount:amountCents,
         amount_received:amountCents,

@@ -39,7 +39,8 @@ const businessErrors=new Set([
   'RECHARGE_STATE_CONFLICT',
   'RECHARGE_CREDIT_NOT_FOUND',
   'RECHARGE_REGISTRY_CONFLICT',
-  'ACCOUNT_UNAVAILABLE'
+  'ACCOUNT_UNAVAILABLE',
+  'STRIPE_MODE_MISMATCH'
 ]);
 
 export async function reconcileWalletRecharge(client,intent) {

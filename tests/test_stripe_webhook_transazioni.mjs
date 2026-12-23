@@ -81,7 +81,7 @@ function setup({ failCreate = false, failCommit = false } = {}) {
   });
   vm.runInContext(code, context, { filename: file });
   function payload(type, metadata = { tipo: 'richiedi', pendingId: '12' }) {
-    return Buffer.from(JSON.stringify({ id: 'evt_test', type, data: { object: { id: 'pi_test', status: 'succeeded', currency: 'eur', amount_received: 1000, metadata } } }));
+    return Buffer.from(JSON.stringify({ id: 'evt_test', livemode: false, type, data: { object: { id: 'pi_test', livemode: false, status: 'succeeded', currency: 'eur', amount_received: 1000, metadata } } }));
   }
   async function send(raw, valid = true) {
     const t = Math.floor(Date.now() / 1000);
@@ -130,3 +130,55 @@ test('COMMIT fallito: rollback e nessuna conferma Socket.IO prematura', async ()
   assert.equal(h.state.rollbacks, 1);
   assert.equal(h.state.emitted, 0, 'BUG: notifica emessa prima del COMMIT');
 });
+
+
+// WEBHOOK_MODE_TESTS_RC4
+
+for(const scenario of [
+  'evento LIVE',
+  'PaymentIntent LIVE',
+  'evento senza livemode',
+  'PaymentIntent senza livemode'
+]){
+
+  test('Modalita incompatibile: '+scenario,async()=>{
+
+    const h=setup();
+
+    const event=JSON.parse(
+      h.payload('payment_intent.succeeded').toString()
+    );
+
+    if(scenario==='evento LIVE'){
+      event.livemode=true;
+    }
+
+    if(scenario==='PaymentIntent LIVE'){
+      event.data.object.livemode=true;
+    }
+
+    if(scenario==='evento senza livemode'){
+      delete event.livemode;
+    }
+
+    if(scenario==='PaymentIntent senza livemode'){
+      delete event.data.object.livemode;
+    }
+
+    const res=await h.send(
+      Buffer.from(JSON.stringify(event))
+    );
+
+    assert.equal(res.statusCode,400);
+    assert.equal(res.body.error,'STRIPE_MODE_MISMATCH');
+
+    assert.equal(h.state.queries.length,0);
+    assert.equal(h.state.commits,0);
+    assert.equal(h.state.reconciliations,0);
+    assert.equal(h.state.created,0);
+    assert.equal(h.state.captures,0);
+    assert.equal(h.state.emitted,0);
+
+  });
+
+}

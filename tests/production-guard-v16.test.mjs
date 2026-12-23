@@ -1,0 +1,20 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {assertCommercialBooking} from '../services/production-guard/booking-guard.service.js';
+const valid={operator_type:'autista',operator_deleted_at:null,operator_mode:'singolo',operator_environment:'produzione',vehicle_environment:'produzione',commercial_enabled:true,vehicle_status:'attivo',verification_status:'verificato',license_number:'TEST-LICENSE',license_city:'Lecce'};
+const db=(ids,calls=[])=>({query:async(sql,[id])=>{calls.push(id);assert.ok(sql.includes('FOR UPDATE OF v, u'));return {rows:ids.includes(id)?[{...valid,vehicle_id:id}]:[]}}});
+const q=id=>({id:'priv_'+id,veicolo_id:id});
+const pool=ids=>({id:'virtual_pop_test',is_pool:true,veicoli_pool_ids:ids});
+test('Privata autorizzata',async()=>assert.deepEqual(await assertCommercialBooking(db([1]),[q(1)]),[[1]]));
+test('Privata non autorizzata',async()=>assert.rejects(assertCommercialBooking(db([]),[q(1)]),{code:'COMMERCIAL_BOOKING_DENIED'}));
+test('AR entrambe autorizzate',async()=>assert.deepEqual(await assertCommercialBooking(db([1,2]),[q(1),q(2)]),[[1],[2]]));
+test('AR ritorno non autorizzato',async()=>assert.rejects(assertCommercialBooking(db([1]),[q(1),q(2)]),{code:'COMMERCIAL_BOOKING_DENIED'}));
+test('PopBus rifiuta pool parzialmente autorizzato',async()=>assert.rejects(assertCommercialBooking(db([2]),[pool([1,2])]),{code:'COMMERCIAL_BOOKING_DENIED'}));
+test('PopBus senza candidati',async()=>assert.rejects(assertCommercialBooking(db([]),[pool([1,2])]),{code:'COMMERCIAL_BOOKING_DENIED'}));
+test('ID non valido',async()=>assert.rejects(assertCommercialBooking(db([]),[q(0)]),{code:'COMMERCIAL_BOOKING_DENIED'}));
+test('Lock ordinati e senza duplicati',async()=>{const calls=[];await assertCommercialBooking(db([1,2],calls),[pool([2,1,2]),q(1)]);assert.deepEqual(calls,[1,2])});
+
+test('PopBus pool integralmente autorizzato',async()=>assert.deepEqual(await assertCommercialBooking(db([1,2]),[pool([1,2])]),[[1,2]]));
+test('PopBus AR pool ritorno incompleto',async()=>assert.rejects(assertCommercialBooking(db([1,2]),[pool([1,2]),pool([2,3])]),{code:'COMMERCIAL_BOOKING_DENIED'}));
+test('PopBus pool vuoto',async()=>assert.rejects(assertCommercialBooking(db([]),[pool([])]),{code:'COMMERCIAL_BOOKING_DENIED'}));
+test('Booking errore database blocca pagamento',async()=>assert.rejects(assertCommercialBooking({query:async()=>{throw Error('DATABASE_ERROR')}},[q(1)]),/DATABASE_ERROR/));

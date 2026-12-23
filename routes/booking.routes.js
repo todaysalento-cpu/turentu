@@ -1,3 +1,27 @@
+
+import {
+  lockActiveAccountTx
+} from '../services/auth/active-account-lock.service.js';
+
+// ACTIVE_ACCOUNT_FINANCIAL_LOCK_V1
+
+
+import {
+  cancelBookingAttemptTx
+} from '../services/payments/booking-attempt-cancellation.service.js';
+
+
+import {
+  inspectBookingPaymentStatus
+} from '../services/payments/booking-payment-status.service.js';
+
+import { getWalletBalance, lockWalletUser } from '../services/payments/wallet-balance.service.js';
+import {
+  validateBookingIdempotencyKey,
+  claimBookingIdempotencyTx,
+  completeWalletBookingTx
+} from '../services/payments/booking-idempotency.service.js';
+import { assertCommercialBooking } from '../services/production-guard/booking-guard.service.js';
 import { cercaSlotUltra } from '../services/search/search.service.js';
 import { catalogoBookingEnabled, isCatalogoSlot } from '../services/search/search-catalogo-territoriale.service.js';
 import express from 'express';
@@ -37,17 +61,355 @@ function puntoDesiderato(raw, fallback, nome) {
 
 
 // ======================= ROUTE =======================
+
+// BOOKING_PAYMENT_STATUS_API_V1
+
+router.get(
+  '/payment-status/:idempotencyKey',
+  authMiddleware,
+  async (req,res) => {
+
+    res.set('Cache-Control','no-store');
+
+    let client;
+
+    try {
+
+      client = await pool.connect();
+
+      const result = await inspectBookingPaymentStatus(
+        client,
+        {
+          userId:req.user.id,
+          key:req.params.idempotencyKey
+        }
+      );
+
+      return res.json(result);
+
+    } catch(error) {
+
+      if(error.code === 'BOOKING_IDEMPOTENCY_KEY_INVALID') {
+        return res.status(400).json({
+          code:error.code,
+          error:'Riferimento pagamento non valido'
+        });
+      }
+
+      console.error(
+        '[BOOKING PAYMENT STATUS]',
+        error.code || error.message
+      );
+
+      res.set('Retry-After','5');
+
+      return res.status(503).json({
+        code:'BOOKING_STATUS_UNAVAILABLE',
+        error:'Verifica temporaneamente non disponibile'
+      });
+
+    } finally {
+      if(client) client.release();
+    }
+  }
+);
+
+
+// BOOKING_CANCELLATION_API_V1
+
+router.post(
+  '/payment-attempt/:idempotencyKey/cancel',
+  authMiddleware,
+  async(req,res)=>{
+
+    res.set('Cache-Control','no-store');
+
+    let client;
+    let transaction=false;
+    let discard=false;
+    let commitStarted=false;
+
+    try{
+
+      const key = validateBookingIdempotencyKey(
+        req.params.idempotencyKey
+      );
+
+      client = await pool.connect();
+
+      await client.query(
+        'BEGIN ISOLATION LEVEL READ COMMITTED'
+      );
+
+      transaction=true;
+
+      await client.query(
+        "SET LOCAL lock_timeout='3000ms'"
+      );
+
+      await client.query(
+        "SET LOCAL statement_timeout='10000ms'"
+      );
+
+      const result = await cancelBookingAttemptTx(
+        client,{
+          userId:req.user.id,
+          key
+        }
+      );
+
+      commitStarted=true;
+
+      const committed = await client.query('COMMIT');
+
+      transaction=false;
+
+      if(committed.command !== 'COMMIT'){
+        throw new Error(
+          'BOOKING_CANCELLATION_COMMIT_UNCERTAIN'
+        );
+      }
+
+      return res.json(result);
+
+    }catch(error){
+
+      if(client && transaction){
+
+        try{
+          await client.query('ROLLBACK');
+          transaction=false;
+        }catch{
+          discard=true;
+        }
+      }
+
+      if(commitStarted){
+
+        res.set('Retry-After','5');
+
+        return res.status(503).json({
+          code:'BOOKING_CANCELLATION_COMMIT_UNCERTAIN',
+          error:'Verificare nuovamente lo stato'
+        });
+      }
+
+      if(error.code === 'BOOKING_IDEMPOTENCY_KEY_INVALID'){
+
+        return res.status(400).json({
+          code:error.code,
+          error:'Riferimento pagamento non valido'
+        });
+      }
+
+      if(error.code === 'BOOKING_CUSTOMER_NOT_FOUND'){
+
+        return res.status(404).json({
+          code:error.code,
+          error:'Cliente non disponibile'
+        });
+      }
+
+      if(
+        ['55P03','40P01','40001'].includes(error.code)
+      ){
+
+        res.set('Retry-After','5');
+
+        return res.status(503).json({
+          code:'BOOKING_CANCELLATION_RETRY',
+          error:'Pagamento in elaborazione. Riprovare.'
+        });
+      }
+
+      console.error(
+        '[BOOKING ATTEMPT CANCELLATION]',
+        error.code || error.message
+      );
+
+      return res.status(503).json({
+        code:'BOOKING_CANCELLATION_UNAVAILABLE',
+        error:'Chiusura non verificata'
+      });
+
+    }finally{
+
+      if(client){
+        client.release(discard);
+      }
+    }
+  }
+);
+
 router.post('/payment-intent', authMiddleware, async (req, res) => {
   const client = await pool.connect();
-  const requestId = uuidv4();
+  let requestId = uuidv4();
   const expiresAt = new Date(Date.now() + 30 * 60000).toISOString(); 
 
 
   let paymentIntent=null;
   let transaction=false;
   let committed=false;
+  let walletKey=null;
+  let walletRequest=false;
+  let commitStarted=false;
+  let discardClient=false;
+
   try {
     const { type, prezzo, slots, usaWallet, searchOrigine, searchDestinazione } = req.body;
+
+    // PRODUCTION_BOOKING_IDEMPOTENCY_V1
+
+    if(
+      usaWallet !== undefined &&
+      typeof usaWallet !== 'boolean'
+    ) {
+      throw Object.assign(
+        new Error('Metodo pagamento non valido'),
+        {status:400,code:'BOOKING_PAYMENT_METHOD_INVALID'}
+      );
+    }
+
+    walletRequest = usaWallet === true;
+
+    if(walletRequest) {
+
+      walletKey = validateBookingIdempotencyKey(
+        req.get('Idempotency-Key')
+      );
+
+      await client.query(
+        'BEGIN ISOLATION LEVEL READ COMMITTED'
+      );
+
+      transaction=true;
+
+      await client.query(
+        "SET LOCAL lock_timeout='5000ms'"
+      );
+
+      await client.query(
+        "SET LOCAL statement_timeout='15000ms'"
+      );
+
+      // Mantiene l'ordine dei lock sull'intestatario.
+      await lockWalletUser(client,req.user.id);
+
+      const cancelledAttempt = await client.query(
+        `SELECT 1
+          FROM public.booking_attempt_cancellations
+          WHERE cliente_id=$1
+            AND idempotency_key=$2::uuid`,
+        [req.user.id,walletKey]
+      );
+
+      if(cancelledAttempt.rowCount){
+
+        throw Object.assign(
+          new Error('Tentativo definitivamente annullato'),
+          {
+            status:409,
+            code:'BOOKING_IDEMPOTENCY_CANCELLED'
+          }
+        );
+      }
+
+      const claim = await claimBookingIdempotencyTx(
+        client,{
+          userId:req.user.id,
+          key:walletKey,
+          body:req.body,
+          method:'wallet'
+        }
+      );
+
+      requestId = claim.record.request_id;
+
+      if(claim.replay) {
+
+        const record = claim.record;
+
+        const previous = await client.query(
+          `SELECT *
+            FROM public.pending
+            WHERE id=$1
+              AND cliente_id=$2
+              AND request_id=$3::uuid
+              AND payment_intent_id=$4`,
+          [
+            record.pending_id,
+            req.user.id,
+            record.request_id,
+            record.payment_intent_id
+          ]
+        );
+
+        if(previous.rowCount !== 1) {
+          throw Object.assign(
+            new Error('Richiesta da riconciliare'),
+            {
+              status:409,
+              code:'BOOKING_IDEMPOTENCY_RECONCILIATION_REQUIRED'
+            }
+          );
+        }
+
+        const pending = previous.rows[0];
+
+        const expired =
+          pending.stato === 'pending' &&
+          new Date(pending.expires_at).getTime() <= Date.now();
+
+        if(
+          expired ||
+          !['pending','accettata'].includes(pending.stato)
+        ) {
+          throw Object.assign(
+            new Error('La richiesta originale non e piu attiva'),
+            {
+              status:409,
+              code:'BOOKING_IDEMPOTENCY_REQUEST_CLOSED'
+            }
+          );
+        }
+
+        const amountCents = Number(record.importo_cents);
+
+        if(
+          !Number.isSafeInteger(amountCents) ||
+          amountCents <= 0
+        ) {
+          throw Object.assign(
+            new Error('Importo da riconciliare'),
+            {
+              status:409,
+              code:'BOOKING_IDEMPOTENCY_RECONCILIATION_REQUIRED'
+            }
+          );
+        }
+
+        commitStarted=true;
+
+        const replayCommit = await client.query('COMMIT');
+
+        if(replayCommit.command !== 'COMMIT') {
+          throw new Error('BOOKING_COMMIT_REJECTED');
+        }
+
+        committed=true;
+        transaction=false;
+
+        return res.json({
+          importoAutorizzato:amountCents/100,
+          pagatoConWallet:true,
+          clientSecret:null,
+          pending:[pending],
+          requestId,
+          idempotentReplay:true
+        });
+      }
+    }
+
 
     if (!Number.isFinite(Number(prezzo)) || Number(prezzo) <= 0 || Math.round(Number(prezzo) * 100) < 50) {
       console.warn(`⚠️ [PAYMENT:${requestId}] Prezzo non valido: ${prezzo}`);
@@ -134,7 +496,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
       return res.status(409).json({ error: 'Per il tetto PopBus è richiesta una preautorizzazione su carta' });
     }
     const importoAutorizzato = prezzoConcordato;
-    const slot = { ...selected, ...quotation, start_datetime: when, posti_richiesti: count };
+    const slot = { ...quotation, start_datetime: when, posti_richiesti: count };
     const popbusDeadline = isPopbusSlot(slot) ? resolveConfirmationDeadline(slot.start_datetime, req.body.scadenza_conferma_ore ?? 24) : null;
     // Non permettere che il tipo dichiarato dal client cambi il tipo della quotazione.
     if (isPopbusSlot(slot) !== isPopbusSlot(quotation)) {
@@ -144,8 +506,14 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
     const nuovaCondivisibile = !isPopbusSlot(quotation) &&
       sanitizedRequestedType(type) === 'condivisa' &&
       String(quotation.id).startsWith('priv_') && quotation.tipo === 'privata';
-    await client.query('BEGIN');transaction=true;
-    await client.query('SELECT id FROM utente WHERE id=$1 FOR UPDATE',[req.user.id]);
+    if(!transaction) {
+      await client.query('BEGIN');
+      transaction = true;
+    }
+
+    await lockActiveAccountTx(client,req.user.id);
+    const approvedCommercialIds = await assertCommercialBooking(client, [quotation]);
+    if (quotation.is_pool === true) slot.veicoli_pool_ids = approvedCommercialIds[0];
     const pixelValidated = isPopbusSlot(slot) ? await validatePixelStops(client, slot, quotation) : null;
     // Fase 3: gli ID ricevuti dal client sono SOLO una richiesta di selezione.
     // Non consentire di sostituire le fermate della quotazione fresca con una
@@ -195,29 +563,61 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
     // Nessun return con transazione aperta: un 409 e' gestito dal catch con ROLLBACK.
     const clienteId = req.user.id;
     let pagatoConWallet = false;
+    let walletDebitCents = null;
 
     // ================= CONTROLLO E GESTIONE WALLET =================
-     if (usaWallet && sanitizedType === 'condivisa' && !isPopbusSlot(quotation)) {
-       throw Object.assign(new Error('Wallet non ancora disponibile per conguagli Modello A; utilizzare Stripe'), { status: 409 });
+     // PRODUCTION_WALLET_EXPLICIT_PAYMENT_V1
+     if (usaWallet && (
+       sanitizedType !== 'privata' ||
+       quotation.tipo !== 'privata' ||
+       isPopbusSlot(quotation) ||
+       nuovaCondivisibile
+     )) {
+       throw Object.assign(
+         new Error('Wallet non disponibile per questo servizio'),
+         {
+           status:409,
+           code:'WALLET_SERVICE_UNSUPPORTED'
+         }
+       );
      }
     if (usaWallet) {
-      const saldoRes = await client.query(
-        'SELECT COALESCE(SUM(importo), 0) AS saldo_attuale FROM transazioni_wallet WHERE utente_id = $1',
-        [clienteId]
-      );
-      const saldoAttuale = parseFloat(saldoRes.rows[0]?.saldo_attuale || 0);
-
-      if (saldoAttuale >= prezzoConcordato) {
-        console.log(`👛 [PAYMENT:${requestId}] Saldo sufficiente (€${saldoAttuale}). Utilizzo il wallet per €${prezzo}.`);
+      // WALLET_GLOBAL_GUARD_V1897
+      await lockWalletUser(client,clienteId);
+      const walletBalance = await getWalletBalance(client,clienteId);
+      const requiredCents = Math.round(prezzoConcordato * 100);
+      walletDebitCents = requiredCents;
+      if (!Number.isSafeInteger(requiredCents) || requiredCents <= 0) throw Object.assign(new Error('Importo Wallet non valido'),{status:409});
+      if (walletBalance.overdrawn) throw Object.assign(new Error('Integrita saldo Wallet non valida'),{status:409});
+      if (walletBalance.availableCents >= requiredCents) {
         pagatoConWallet = true;
       } else {
-        console.log(`👛 [PAYMENT:${requestId}] Saldo insufficiente (€${saldoAttuale} < €${prezzo}). Ripiego su Stripe.`);
+        throw Object.assign(
+           new Error('Saldo Wallet disponibile insufficiente'),
+           {
+             status:409,
+             code:'WALLET_INSUFFICIENT_FUNDS',
+             availableCents:walletBalance.availableCents,
+             requiredCents,
+             missingCents:requiredCents-walletBalance.availableCents
+           }
+         );
       }
     }
 
 
 
-    if (!pagatoConWallet) {
+    if (usaWallet && !pagatoConWallet) {
+       throw Object.assign(
+         new Error('Pagamento Wallet non completato'),
+         {
+           status:409,
+           code:'WALLET_PAYMENT_NOT_COMPLETED'
+         }
+       );
+     }
+
+     if (!pagatoConWallet) {
       console.log(`💳 [PAYMENT:${requestId}] Creazione Stripe PaymentIntent per importo: €${prezzo}`);
       paymentIntent = await stripe.paymentIntents.create({
         amount: Math.round(importoAutorizzato * 100),
@@ -236,7 +636,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
       await client.query(
         `INSERT INTO transazioni_wallet (utente_id, tipo, importo, riferimento_id) 
          VALUES ($1, 'pagamento_corsa', $2, $3)`,
-        [clienteId, -prezzoConcordato, requestId]
+        [clienteId, '-'+String(BigInt(walletDebitCents)/100n)+'.'+String(BigInt(walletDebitCents)%100n).padStart(2,'0'), requestId]
       );
       console.log(`✅ [PAYMENT:${requestId}] Transazione wallet registrata.`);
     }
@@ -471,7 +871,39 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
     pendingRows.push(savedRow);
     console.log(`📝 [PAYMENT:${requestId}] Record inserito correttamente: ${savedRow.id}`);
 
-    await client.query('COMMIT');committed=true;transaction=false;
+    if(pagatoConWallet) {
+
+      if(!walletKey || isPopBus || pendingRows.length !== 1) {
+        throw Object.assign(
+          new Error('Registro Wallet non coerente'),
+          {
+            status:409,
+            code:'BOOKING_IDEMPOTENCY_FINANCIAL_CONFLICT'
+          }
+        );
+      }
+
+      await completeWalletBookingTx(
+        client,{
+          userId:clienteId,
+          key:walletKey,
+          requestId,
+          pendingId:savedRow.id,
+          amountCents:walletDebitCents
+        }
+      );
+    }
+
+    commitStarted=true;
+
+    const bookingCommit = await client.query('COMMIT');
+
+    if(bookingCommit.command !== 'COMMIT') {
+      throw new Error('BOOKING_COMMIT_REJECTED');
+    }
+
+    committed=true;
+    transaction=false;
     if(!isPopBus){try{await upsertPrenotazione(savedRow);}catch(e){console.error('[CACHE POSTCOMMIT]',e.message);}}
     // ================= NOTIFICA DRIVER / AUTISTA =================
     try {
@@ -529,12 +961,128 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
     });
 
   } catch (err) {
-    if(transaction&&!committed){try{await client.query('ROLLBACK');}catch(rollbackError){console.error('[PAYMENT ROLLBACK]',rollbackError);}}
-    if(!committed&&paymentIntent){try{await stripe.paymentIntents.cancel(paymentIntent.id);}catch(e){console.error('[PAYMENT CANCEL]',e.message);}}
+    if(transaction&&!committed) {
+      try {
+        await client.query('ROLLBACK');
+        transaction=false;
+      } catch(rollbackError) {
+        discardClient=true;
+        console.error('[PAYMENT ROLLBACK]',rollbackError);
+      }
+    }
+    if(!committed && !commitStarted && paymentIntent) {
+      try {
+        await stripe.paymentIntents.cancel(paymentIntent.id);
+      } catch(e) {
+        console.error('[PAYMENT CANCEL]',e.message);
+      }
+    }
+
+    if(commitStarted && !committed) {
+
+      discardClient=true;
+
+      console.error(
+        '[BOOKING COMMIT REQUIRES RECONCILIATION]',
+        requestId,
+        err.code || err.name
+      );
+
+      res.set('Retry-After','5');
+
+      return res.status(503).json({
+        code:'BOOKING_COMMIT_REQUIRES_RECONCILIATION',
+        error:'Esito da verificare. Non avviare un nuovo pagamento.',
+        requestId
+      });
+    }
+
+    if(
+      walletRequest &&
+      ['55P03','40P01','40001'].includes(err.code)
+    ) {
+      res.set('Retry-After','5');
+
+      return res.status(503).json({
+        code:'BOOKING_IDEMPOTENCY_RETRY',
+        error:'Richiesta temporaneamente occupata. Riprovare con la stessa chiave.'
+      });
+    }
     console.error(`❌ [PAYMENT:${requestId}] Errore critico intercettato. Rollback eseguito.`, err.code ?? err.name);
-    res.status(err.status || 500).json({ error: err.message, ...(err.code === "POPBUS_DEADLINE_TOO_CLOSE" && { code: err.code }) });
+    // PRODUCTION_WALLET_API_RESPONSE_V1
+    const publicWalletCodes = new Set([
+      'WALLET_INSUFFICIENT_FUNDS',
+      'WALLET_SERVICE_UNSUPPORTED',
+      'WALLET_PAYMENT_NOT_COMPLETED',
+      'BOOKING_IDEMPOTENCY_KEY_INVALID',
+      'BOOKING_PAYMENT_METHOD_INVALID',
+      'BOOKING_IDEMPOTENCY_CANCELLED',
+      'BOOKING_IDEMPOTENCY_PAYLOAD_CONFLICT',
+      'BOOKING_IDEMPOTENCY_IN_PROGRESS',
+      'BOOKING_IDEMPOTENCY_RECONCILIATION_REQUIRED',
+      'BOOKING_IDEMPOTENCY_REQUEST_CLOSED',
+      'BOOKING_IDEMPOTENCY_FINANCIAL_CONFLICT',
+      'BOOKING_IDEMPOTENCY_COMPLETION_CONFLICT'
+    ]);
+
+    const publicStatus =
+      Number.isInteger(err.status) &&
+      err.status >= 400 &&
+      err.status < 500
+        ? err.status
+        : 500;
+
+    const response = {
+      error: publicStatus === 500
+        ? 'Prenotazione non completata'
+        : err.message
+    };
+
+    if(
+       [400,409].includes(publicStatus) &&
+       publicWalletCodes.has(err.code)
+    ) {
+
+      response.code = err.code;
+
+      if(err.code === 'WALLET_INSUFFICIENT_FUNDS') {
+
+        for(const key of [
+          'availableCents',
+          'requiredCents',
+          'missingCents'
+        ]) {
+          if(Number.isSafeInteger(err[key]) &&
+             err[key] >= 0) {
+            response[key] = err[key];
+          }
+        }
+      }
+    }
+
+    if(err.code === 'POPBUS_DEADLINE_TOO_CLOSE' &&
+       publicStatus < 500) {
+      response.code = err.code;
+    }
+
+    return res.status(publicStatus).json(response);
   } finally {
-    client.release();
+
+    // Anche i return anticipati devono chiudere
+    // la transazione Wallet prima di restituire
+    // la connessione al pool.
+
+    if(transaction&&!committed) {
+      try {
+        await client.query('ROLLBACK');
+        transaction=false;
+      } catch(error) {
+        discardClient=true;
+        console.error('[BOOKING FINAL ROLLBACK]',error);
+      }
+    }
+
+    client.release(discardClient);
     console.log(`🔌 [PAYMENT:${requestId}] Connessione al database rilasciata.`);
   }
 });
@@ -714,8 +1262,7 @@ router.post(['/ar/payment-intents', '/ar/private-test/payment-intents', '/ar/pri
     client = await pool.connect();
     await client.query('BEGIN');
     transaction = true;
-    const owner = await client.query('SELECT id FROM utente WHERE id=$1 FOR UPDATE', [req.user.id]);
-    if (owner.rowCount !== 1) throw Object.assign(new Error('Cliente non trovato'), { status: 404 });
+    await lockActiveAccountTx(client,req.user.id);
     await client.query(
       `INSERT INTO public.ar_gruppi
        (id, cliente_id, stato, expires_at, andata_tipo, ritorno_tipo, prezzo_andata_cents, prezzo_ritorno_cents)
@@ -723,6 +1270,7 @@ router.post(['/ar/payment-intents', '/ar/private-test/payment-intents', '/ar/pri
       [groupId, req.user.id, expiresAt, prepared[0].cents, prepared[1].cents]
     );
 
+    await assertCommercialBooking(client, prepared.map(x => x.quote));
     const rows = [];
     for (const leg of prepared) {
       const requestId = uuidv4();
@@ -874,7 +1422,9 @@ router.post('/ar/popbus/payment-intents', authMiddleware, async (req, res) => {
     }
     client = await pool.connect();
     await client.query('BEGIN');
-    await client.query('SELECT id FROM utente WHERE id=$1 FOR UPDATE',[req.user.id]);
+    await lockActiveAccountTx(client,req.user.id);
+    const approvedPools = await assertCommercialBooking(client, legs.map(x => x.quote));
+    legs.forEach((x,i) => { x.quote = {...x.quote, veicoli_pool_ids: approvedPools[i]}; });
     const staged = [];
     for (const { leg, quote, when, count, deadline, cents } of legs) {
       const pixel = await validatePixelStops(client, quote, quote);

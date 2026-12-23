@@ -1,3 +1,16 @@
+
+import {
+  removeAccountTx
+} from '../services/auth/account-lifecycle.service.js';
+
+import {
+  disconnectAccountSockets
+} from '../socket.js';
+
+import {
+  processAccountRemovals
+} from '../services/auth/account-removals.service.js';
+
 import { accountExists } from '../middleware/account-exists.js';
 // ======================= routes/auth.routes.js =======================
 import express from 'express';
@@ -67,35 +80,166 @@ router.get('/me', authenticate, (req, res) => {
 });
 
 // ===================== ELIMINAZIONE ACCOUNT =====================
-router.delete('/me/delete', authenticate, async (req, res) => {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const userId = req.user.id;
-    console.log(`🗑️ [DELETE /me/delete] Inizio eliminazione dati per utente ID: ${userId}`);
 
-    await client.query('DELETE FROM utente_push_tokens WHERE user_id = $1', [userId]);
-    await client.query('DELETE FROM message_receipts WHERE user_id = $1', [userId]);
-    await client.query('DELETE FROM recensioni WHERE utente_id = $1', [userId]);
-    await client.query('DELETE FROM pending WHERE cliente_id = $1', [userId]);
-    await client.query('DELETE FROM prenotazioni WHERE cliente_id = $1', [userId]);
-    await client.query('DELETE FROM richieste_pop_bus WHERE cliente_id = $1', [userId]);
-    await client.query('DELETE FROM offerte_autisti WHERE autista_id = $1', [userId]);
-    await client.query('DELETE FROM documenti_autista WHERE autista_id = $1', [userId]);
-    await client.query('DELETE FROM messaggi WHERE cliente_id = $1 OR sender_id = $1', [userId]);
-    await client.query('DELETE FROM utente WHERE id = $1', [userId]);
+// ACCOUNT_LIFECYCLE_V1
 
-    await client.query('COMMIT');
-    res.clearCookie('token', cookieOptions);
-    console.log(`✅ [DELETE /me/delete] Account ID ${userId} eliminato con successo`);
-    return res.json({ success: true, message: 'Account eliminato con successo' });
-  } catch (err) {
-    await client.query('ROLLBACK');
-    console.error('❌ [DELETE /me/delete] Errore critico:', err.message);
-    return res.status(500).json({ message: err.message });
-  } finally {
-    client.release();
+router.delete('/me/delete',authenticate,async(req,res)=>{
+
+  res.set('Cache-Control','no-store');
+
+  let client;
+  let committed=false;
+  let commitStarted=false;
+  let discard=false;
+  let target;
+
+  try{
+
+    const userId=Number(req.user.id);
+
+    client=await pool.connect();
+
+    await client.query(
+      'BEGIN ISOLATION LEVEL READ COMMITTED'
+    );
+
+    await client.query(
+      "SET LOCAL lock_timeout='3s'"
+    );
+
+    await client.query(
+      "SET LOCAL statement_timeout='15s'"
+    );
+
+    target=(await client.query(`
+      SELECT id,lower(btrim(tipo)) AS role,
+             eliminato_il
+      FROM utente
+      WHERE id=$1
+      FOR UPDATE NOWAIT
+    `,[userId])).rows[0];
+
+    if(!target || target.eliminato_il){
+
+      await client.query('ROLLBACK');
+
+      return res.status(401).json({
+        message:'Account non disponibile'
+      });
+    }
+
+    if(!['cliente','autista'].includes(target.role)){
+
+      await client.query('ROLLBACK');
+
+      return res.status(403).json({
+        message:'Operazione non consentita'
+      });
+    }
+
+    const result =
+      await removeAccountTx(client,userId);
+
+    if(!result.success){
+
+      await client.query('ROLLBACK');
+
+      return res.status(409).json({
+        success:false,
+        code:'ACCOUNT_REMOVAL_BLOCKED',
+        message:'Prima di completare la cancellazione occorre risolvere gli impegni finanziari o operativi.',
+        blockers:result.blockers,
+        wallet:result.financial.wallet,
+        supportRequired:true
+      });
+    }
+
+    commitStarted=true;
+
+    const commit=await client.query('COMMIT');
+
+    if(commit.command!=='COMMIT'){
+      throw new Error('ACCOUNT_COMMIT_UNCERTAIN');
+    }
+
+    committed=true;
+
+  }catch(error){
+
+    if(client && !committed){
+
+      try{
+        await client.query('ROLLBACK');
+      }catch{
+        discard=true;
+      }
+    }
+
+    console.error(
+      '[ACCOUNT REMOVAL]',
+      error.code ?? error.name
+    );
+
+    if(commitStarted){
+
+      return res.status(503).json({
+        success:false,
+        code:'ACCOUNT_REMOVAL_REQUIRES_VERIFICATION',
+        message:'Esito da verificare. Contatta il supporto.'
+      });
+    }
+
+    if(['55P03','40P01','40001'].includes(error.code)){
+
+      return res.status(409).json({
+        success:false,
+        code:'ACCOUNT_REMOVAL_RETRY',
+        message:'Account temporaneamente in uso. Riprova.'
+      });
+    }
+
+    return res.status(500).json({
+      success:false,
+      message:'Impossibile completare la richiesta.'
+    });
+
+  }finally{
+
+    client?.release(discard);
   }
+
+  try{
+
+    disconnectAccountSockets(
+      target.id,
+      target.role
+    );
+
+  }catch(error){
+
+    console.error(
+      '[ACCOUNT SOCKET DISCONNECT]',
+      error.name
+    );
+  }
+
+  void processAccountRemovals().catch(error=>
+    console.error(
+      '[ACCOUNT RESOURCE CLEANUP]',
+      error.name
+    )
+  );
+
+  const {maxAge,...clearOptions}=cookieOptions;
+
+  res.clearCookie('token',clearOptions);
+
+  return res.json({
+    success:true,
+    eliminato:true,
+    anonimizzato:true,
+    message:'Account eliminato con successo'
+  });
 });
 
 // ===================== VERIFICA EMAIL NCC =====================

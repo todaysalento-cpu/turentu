@@ -1,3 +1,4 @@
+import { lockCommercialVehicle } from '../production-guard/production-guard.repository.js';
 import { maggioraTotalePerRiempimento, piccoCondivisa } from '../../utils/maggiorazione-riempimento.js';
 import { pool } from '../../db/db.js';
 import { CacheManager } from '../../utils/cacheManager.js';
@@ -132,6 +133,8 @@ export async function prenotaCorsa(corsa, clienteId, postiRichiesti, segmenti, c
     const {rows: corsaRows} = await client.query('SELECT * FROM corse WHERE id=$1 FOR UPDATE', [id]);
     const current = corsaRows[0];
     if (!current || current.stato !== 'prenotabile') throw new Error('Corsa non prenotabile');
+    const commercial = await lockCommercialVehicle(client, current.veicolo_id);
+    if (!commercial.allowed) throw Object.assign(new Error('Corsa non disponibile commercialmente'), {status:409,code:'COMMERCIAL_RESERVATION_DENIED'});
     const start = Number(segmenti.startIdx), end = Number(segmenti.endIdx);
     const startOffset = Number(segmenti.startOffset ?? segmenti.start_offset);
     const endOffset = Number(segmenti.endOffset ?? segmenti.end_offset);

@@ -1,3 +1,6 @@
+import { contabilizzaPagamento } from '../payments/contabilizzazione.service.js';
+import { inspectPrivateWalletSettlementTx } from '../payments/wallet-settlement-guard.service.js';
+import { lockCommercialVehicle } from '../production-guard/production-guard.repository.js';
 import { pool } from '../../db/db.js';
 import Stripe from 'stripe';
 import { getTariffe, calcolaPrezzo } from '../../utils/pricing.util.js';
@@ -238,6 +241,11 @@ export async function toggleCorsa(corsa_id, action, utenteId) {
       throw err;
     }
 
+    if (action === 'start') {
+      const commercial = await lockCommercialVehicle(client, corsa.veicolo_id);
+      if (!commercial.allowed) throw Object.assign(new Error('Veicolo non autorizzato commercialmente: avvio corsa bloccato'), {status:409,code:'COMMERCIAL_RIDE_START_DENIED'});
+    }
+
     if (action === 'end') {
       console.log(`\n🚀 [CAPTURE FLOW START] Chiusura corsa ID: ${corsa_id} in corso...`);
 
@@ -299,6 +307,30 @@ export async function toggleCorsa(corsa_id, action, utenteId) {
       if (!coperturaRes.rows.length) {
         throw new Error(`Corsa ${corsa_id}: nessuna prenotazione da contabilizzare`);
       }
+      // PRODUCTION_WALLET_SETTLEMENT_INTEGRATION_V1
+      const walletSettlements = new Map();
+
+      for (const record of coperturaRes.rows) {
+
+        if (!String(record.stripe_payment_intent || '').startsWith('wallet_')) {
+          continue;
+        }
+
+        const settlement = await inspectPrivateWalletSettlementTx(
+          client,
+          {
+            pagamentoId: record.pagamento_id,
+            prenotazioneId: record.prenotazione_id,
+            corsaId: corsa_id
+          }
+        );
+
+        walletSettlements.set(
+          String(record.pagamento_id),
+          settlement
+        );
+      }
+
       const pagamentiPerPrenotazione = new Set();
       for (const record of coperturaRes.rows) {
         const id = Number(record.prenotazione_id);
@@ -419,6 +451,23 @@ export async function toggleCorsa(corsa_id, action, utenteId) {
           );
         }
 
+        // PRODUCTION_WALLET_FROZEN_SETTLEMENT_V2
+        if (String(pren.stripe_payment_intent).startsWith('wallet_')) {
+          const settlement = walletSettlements.get(String(pren.pagamento_id));
+
+          if (!settlement?.success) {
+            throw new Error('WALLET_SETTLEMENT_PREFLIGHT_REQUIRED');
+          }
+
+          plans.push({
+            pren,
+            wallet: true,
+            amountInCents: settlement.amountInCents,
+            importoFinale: settlement.importoFinale
+          });
+          continue;
+        }
+
         let importoFinale;
 
         if (modelloA) {
@@ -475,20 +524,6 @@ export async function toggleCorsa(corsa_id, action, utenteId) {
           if (!Number.isFinite(importoFinale) || importoFinale <= 0) {
             importoFinale = 0;
           }
-        }
-
-        if (String(pren.stripe_payment_intent).startsWith('wallet_')) {
-          const walletCents = Math.round(importoFinale * 100);
-          if (!Number.isSafeInteger(walletCents) || walletCents < 1) {
-            throw new Error(`Importo wallet non valido per pagamento ${pren.pagamento_id}`);
-          }
-          plans.push({
-            pren,
-            wallet: true,
-            amountInCents: walletCents,
-            importoFinale: walletCents / 100
-          });
-          continue;
         }
 
         const pi = await stripe.paymentIntents.retrieve(pren.stripe_payment_intent);
@@ -586,12 +621,21 @@ export async function toggleCorsa(corsa_id, action, utenteId) {
         const { pren, amountInCents, importoFinale } = plan;
 
         if (plan.wallet) {
-          await client.query(
+          const updated = await client.query(
             `UPDATE public.pagamenti
-             SET stato = 'pagato', importo = $1, updated_at = NOW()
-             WHERE id = $2`,
+             SET stato = 'pagato', updated_at = NOW()
+             WHERE id = $2
+               AND importo = $1::numeric
+               AND stato IN ('autorizzazione','pagato')
+             RETURNING id`,
             [importoFinale, pren.pagamento_id]
           );
+
+          if (updated.rowCount !== 1) {
+            throw new Error('WALLET_SETTLEMENT_UPDATE_CONFLICT');
+          }
+
+          await contabilizzaPagamento(client, pren.pagamento_id); // ACCOUNTING_INTEGRITY_V188D21
           continue;
         }
 
@@ -602,6 +646,7 @@ export async function toggleCorsa(corsa_id, action, utenteId) {
              WHERE id = $2`,
             [importoFinale, pren.pagamento_id]
           );
+          await contabilizzaPagamento(client, pren.pagamento_id); // ACCOUNTING_INTEGRITY_V188D21
           console.log(`[STRIPE RECONCILED] Pagamento ${pren.pagamento_id}: ${plan.pi.id}`);
           continue;
         }
@@ -634,6 +679,7 @@ export async function toggleCorsa(corsa_id, action, utenteId) {
            WHERE id = $2`,
           [received / 100, pren.pagamento_id]
         );
+          await contabilizzaPagamento(client, pren.pagamento_id); // ACCOUNTING_INTEGRITY_V188D21
       }
 
       console.log(

@@ -1,3 +1,17 @@
+
+import {
+  parseRechargeAmount,
+  prepareWalletRechargeTx,
+  bindWalletRechargeIntentTx
+} from '../services/payments/wallet-recharge-lifecycle.service.js';
+
+// PRODUCTION_WALLET_V1
+import {runTransactionWithRetry,isRetryableTransactionError}
+  from '../services/payments/transaction-retry.service.js';
+import {classifyWalletRegistryError}
+  from '../services/payments/wallet-reconciliation.service.js';
+import { getWalletBalance } from '../services/payments/wallet-balance.service.js';
+import { creditWalletRecharge } from '../services/payments/wallet-recharge.service.js';
 import express from 'express';
 import { authMiddleware } from '../middleware/auth.js';
 import { pool } from '../db/db.js';
@@ -19,16 +33,16 @@ router.get('/saldo', authMiddleware, async (req, res) => {
   try {
     const clienteId = req.user.id;
     
-    const saldoRes = await pool.query(
-      'SELECT COALESCE(SUM(importo), 0) AS saldo_attuale FROM transazioni_wallet WHERE utente_id = $1',
-      [clienteId]
-    );
-
-    const saldo = parseFloat(saldoRes.rows[0].saldo_attuale || 0);
-
+    // WALLET_BALANCE_API_V1897
+    const balance = await getWalletBalance(pool,clienteId);
     return res.json({
       success: true,
-      saldo_attuale: saldo
+      saldo_attuale: balance.availableCents / 100,
+      saldo_contabile: balance.balanceCents / 100,
+      saldo_riservato: balance.reservedCents / 100,
+      saldo_disponibile: balance.availableCents / 100,
+      integrita_saldo: !balance.overdrawn,
+      currency: 'eur'
     });
   } catch (error) {
     console.error("❌ [WALLET-SALDO] Errore calcolo saldo da transazioni:", error);
@@ -37,129 +51,322 @@ router.get('/saldo', authMiddleware, async (req, res) => {
 });
 
 // ======================= ROUTE INIZIALIZZAZIONE RICARICA (STRIPE) =======================
-router.post('/ricarica/init', authMiddleware, async (req, res) => {
-  const requestId = uuidv4();
 
-  try {
-    const { importo } = req.body;
-    const clienteId = req.user.id;
+router.post('/ricarica/init', authMiddleware, async (req,res)=>{
 
-    if (!importo || importo <= 0) {
-      return res.status(400).json({ success: false, error: 'Importo non valido' });
+  // WALLET_RECHARGE_INIT_V1
+
+  res.set('Cache-Control','no-store');
+
+  try{
+
+    const userId=Number(req.user.id);
+
+    const key=req.get('Idempotency-Key');
+
+    const amountCents=parseRechargeAmount(
+      req.body?.importo
+    );
+
+    const prepared=await runTransactionWithRetry(
+      pool,
+      client=>prepareWalletRechargeTx(client,{
+        userId,
+        key,
+        amountCents
+      })
+    );
+
+    const record=prepared.record;
+
+    if(record.stato==='accreditata'){
+
+      const balance=await getWalletBalance(
+        pool,userId
+      );
+
+      return res.json({
+        success:true,
+        rechargeId:record.id,
+        paymentIntentId:record.stripe_payment_intent,
+        stato:'accreditata',
+        alreadyCredited:true,
+        importo:amountCents/100,
+        saldo_disponibile:balance.availableCents/100
+      });
     }
 
-    console.log(`💳 [RICARICA-INIT:${requestId}] Richiesta Stripe PaymentIntent per €${importo}, utente ${clienteId}`);
+    if(
+      ['annullata','rimborsata'].includes(record.stato)
+    ){
+      return res.status(409).json({
+        success:false,
+        code:'RECHARGE_ATTEMPT_CLOSED',
+        stato:record.stato,
+        rechargeId:record.id
+      });
+    }
 
-    // Stripe richiede l'importo in centesimi (es. 20 euro = 2000 centesimi)
-    const amountInCents = Math.round(parseFloat(importo) * 100);
+    let intent;
 
-    // 1. Crea il PaymentIntent su Stripe
-    const paymentIntent = await stripe.paymentIntents.create({
-      amount: amountInCents,
-      currency: 'eur',
-      metadata: {
-        clienteId: clienteId.toString(),
-        tipo: 'RICARICA_WALLET'
-      },
-      automatic_payment_methods: { enabled: true },
-    });
+    if(record.stripe_payment_intent){
 
-    console.log(`✅ [RICARICA-INIT:${requestId}] PaymentIntent creato con successo: ${paymentIntent.id}`);
+      intent=await stripe.paymentIntents.retrieve(
+        record.stripe_payment_intent
+      );
 
-    // Restituisce il client_secret necessario all'app mobile per aprire la schermata di pagamento di Stripe
+    }else{
+
+      // Non ricreare automaticamente un intento
+      // oltre la finestra prudenziale di retry.
+
+      const age=Date.now()-
+        new Date(record.created_at).getTime();
+
+      if(
+        !Number.isFinite(age) ||
+        age<0 ||
+        age>=20*60*60*1000
+      ){
+
+        return res.status(409).json({
+          success:false,
+          code:'RECHARGE_RECONCILIATION_REQUIRED',
+          rechargeId:record.id
+        });
+      }
+
+      intent=await stripe.paymentIntents.create({
+
+        amount:amountCents,
+
+        currency:'eur',
+
+        metadata:{
+          clienteId:String(userId),
+          tipo:'RICARICA_WALLET',
+          ricarica_id:String(record.id)
+        },
+
+        automatic_payment_methods:{
+          enabled:true,
+          allow_redirects:'never'
+        }
+
+      },{
+        idempotencyKey:'turentu-recharge-v1-'+record.id
+      });
+    }
+
+    const bound=await runTransactionWithRetry(
+      pool,
+      client=>bindWalletRechargeIntentTx(client,{
+        userId,
+        rechargeId:record.id,
+        intent
+      })
+    );
+
+    if(intent.status==='succeeded'){
+
+      const result=await runTransactionWithRetry(
+        pool,
+        client=>creditWalletRecharge(
+          client,intent,userId
+        )
+      );
+
+      return res.json({
+        success:true,
+        rechargeId:record.id,
+        paymentIntentId:intent.id,
+        stato:'accreditata',
+        alreadyCredited:true,
+        importo:amountCents/100,
+        saldo_disponibile:result.saldo_disponibile
+      });
+    }
+
+    if(bound.stato==='accreditata'){
+
+      const balance=await getWalletBalance(
+        pool,userId
+      );
+
+      return res.json({
+        success:true,
+        rechargeId:record.id,
+        paymentIntentId:intent.id,
+        stato:'accreditata',
+        alreadyCredited:true,
+        importo:amountCents/100,
+        saldo_disponibile:balance.availableCents/100
+      });
+    }
+
+    if(intent.status==='canceled'){
+
+      return res.status(409).json({
+        success:false,
+        code:'RECHARGE_CANCELED_REQUIRES_RECONCILIATION',
+        rechargeId:record.id
+      });
+    }
+
+    if(intent.status==='processing'){
+
+      return res.status(409).json({
+        success:false,
+        code:'RECHARGE_PROCESSING',
+        rechargeId:record.id
+      });
+    }
+
+    if(
+      ![
+        'requires_payment_method',
+        'requires_confirmation',
+        'requires_action'
+      ].includes(intent.status) ||
+      typeof intent.client_secret!=='string'
+    ){
+
+      return res.status(409).json({
+        success:false,
+        code:'RECHARGE_RECONCILIATION_REQUIRED',
+        rechargeId:record.id
+      });
+    }
+
     return res.json({
-      success: true,
-      clientSecret: paymentIntent.client_secret,
-      paymentIntentId: paymentIntent.id,
-      importo
+      success:true,
+      rechargeId:record.id,
+      paymentIntentId:intent.id,
+      clientSecret:intent.client_secret,
+      importo:amountCents/100,
+      stato:'in_attesa',
+      replay:prepared.replay
     });
 
-  } catch (error) {
-    console.error(`❌ [RICARICA-INIT:${requestId}] Errore Stripe:`, error);
-    return res.status(500).json({ success: false, error: error.message });
+  }catch(error){
+
+    console.error(
+      '[WALLET RECHARGE INIT V1]',
+      error.code || error.type || 'UNKNOWN'
+    );
+
+    if(
+      [400,403,404,409].includes(error.status)
+    ){
+
+      return res.status(error.status).json({
+        success:false,
+        code:error.code || 'RECHARGE_CONFLICT',
+        error:'Richiesta di ricarica non completata'
+      });
+    }
+
+    res.set('Retry-After','5');
+
+    return res.status(503).json({
+      success:false,
+      code:'RECHARGE_RETRY_SAME_KEY',
+      error:'Verificare il tentativo di ricarica precedente'
+    });
   }
 });
 
 // ======================= ROUTE CONFERMA RICARICA (OPZIONALE MA UTILE) =======================
 // Da chiamare dall'app mobile dopo che il pagamento con Stripe è andato a buon fine, 
 // oppure puoi farlo gestire in automatico tramite i Webhook di Stripe.
-router.post('/ricarica/conferma', authMiddleware, async (req, res) => {
-  const client = await pool.connect();
-  const requestId = uuidv4();
+router.post('/ricarica/conferma', authMiddleware, async (req,res) => {
 
   try {
-    const { paymentIntentId } = req.body;
-    const clienteId = req.user.id;
 
-    if (!paymentIntentId) {
-      return res.status(400).json({ success: false, error: 'Dati pagamento mancanti' });
+    const {paymentIntentId}=req.body;
+
+    if(typeof paymentIntentId!=='string' ||
+       !paymentIntentId.startsWith('pi_')){
+
+      return res.status(400).json({
+        success:false,
+        error:'Dati pagamento mancanti o non validi'
+      });
+
     }
 
-    // Verifica lo stato direttamente da Stripe per sicurezza
-    const paymentIntent = await stripe.paymentIntents.retrieve(paymentIntentId);
-
-    if (paymentIntent.metadata?.tipo !== 'RICARICA_WALLET' ||
-        String(paymentIntent.metadata?.clienteId) !== String(clienteId) ||
-        paymentIntent.currency !== 'eur' ||
-        !Number.isSafeInteger(paymentIntent.amount_received) || paymentIntent.amount_received <= 0) {
-      return res.status(403).json({ success: false, error: 'Ricarica non associata all’utente o importo non valido' });
-    }
-    const importo = paymentIntent.amount_received / 100;
-    if (paymentIntent.status !== 'succeeded') {
-      return res.status(400).json({ success: false, error: 'Il pagamento non è stato completato su Stripe' });
-    }
-
-    await client.query('BEGIN');
-
-    // Serializza le conferme concorrenti dello stesso PaymentIntent.
-    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [paymentIntentId]);
-    // Controlla che questa transazione non sia già stata registrata (prevenzione doppie ricariche)
-    const checkRes = await client.query(
-      'SELECT id FROM transazioni_wallet WHERE riferimento_id = $1',
-      [paymentIntentId]
+    // Stripe fuori dal retry transazionale.
+    const intent=await stripe.paymentIntents.retrieve(
+      paymentIntentId
     );
 
-    if (checkRes.rows.length > 0) {
-      await client.query('ROLLBACK');
-      return res.status(400).json({ success: false, error: 'Transazione già registrata' });
-    }
-
-    // Registra la ricarica effettiva nel database
-    const transazioneRes = await client.query(
-      'INSERT INTO transazioni_wallet (utente_id, importo, tipo, riferimento_id) VALUES ($1, $2, $3, $4) RETURNING id',
-      [clienteId, parseFloat(importo), 'RICARICA_WALLET', paymentIntentId]
+    const result=await runTransactionWithRetry(
+      pool,
+      client=>creditWalletRecharge(
+        client,intent,req.user.id
+      )
     );
-
-    const transazioneId = transazioneRes.rows[0].id;
-
-    // Ricalcola il saldo aggiornato
-    const saldoRes = await client.query(
-      'SELECT COALESCE(SUM(importo), 0) AS saldo_attuale FROM transazioni_wallet WHERE utente_id = $1',
-      [clienteId]
-    );
-
-    const nuovoSaldo = parseFloat(saldoRes.rows[0].saldo_attuale || 0);
-
-    await client.query('COMMIT');
-
-    console.log(`✅ [RICARICA-CONFERMA:${requestId}] Credito caricato. Utente: ${clienteId}, Importo: €${importo}`);
 
     return res.json({
-      success: true,
-      message: 'Ricarica accreditata con successo',
-      nuovo_saldo: nuovoSaldo
+      success:true,
+      message:'Ricarica accreditata con successo',
+      nuovo_saldo:result.nuovo_saldo,
+      saldo_contabile:result.saldo_contabile,
+      saldo_riservato:result.saldo_riservato,
+      saldo_disponibile:result.saldo_disponibile,
+      integrita_saldo:result.integrita_saldo,
+      alreadyCredited:result.alreadyCredited
     });
 
-  } catch (error) {
-    await client.query('ROLLBACK');
-    console.error(`❌ [RICARICA-CONFERMA:${requestId}] Errore:`, error);
-    return res.status(500).json({ success: false, error: error.message });
-  } finally {
-    client.release();
+  } catch(error){
+
+    console.error(
+      '[WALLET RECHARGE]',
+      error.code || error.message
+    );
+
+    const conflict=classifyWalletRegistryError(error);
+
+    if(conflict){
+
+      return res.status(409).json({
+        success:false,
+        code:conflict,
+        error:'Pagamento da verificare'
+      });
+
+    }
+
+    if(isRetryableTransactionError(error) ||
+       error.message==='TRANSACTION_COMMIT_REQUIRES_RECONCILIATION'){
+
+      res.set('Retry-After','5');
+
+      return res.status(503).json({
+        success:false,
+        code:'WALLET_CONFIRMATION_RETRY',
+        error:'Conferma temporaneamente non disponibile'
+      });
+
+    }
+
+    const status=[400,403,409].includes(error.status)
+      ?error.status:500;
+
+    return res.status(status).json({
+      success:false,
+      error:status===500
+        ?'Errore conferma ricarica'
+        :error.message
+    });
+
   }
+
 });
 
 // ======================= ROUTE PAGAMENTO WALLET =======================
+router.post('/payment-wallet', authMiddleware, (req, res) => res.status(410).json({error:'Utilizzare il sistema di prenotazione aggiornato',code:'LEGACY_WALLET_DISABLED'}));
+
 router.post('/payment-wallet', authMiddleware, async (req, res) => {
   const client = await pool.connect();
   const requestId = uuidv4();

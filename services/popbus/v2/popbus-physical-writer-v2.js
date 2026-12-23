@@ -1,3 +1,4 @@
+import { lockCommercialVehicle } from '../../production-guard/production-guard.repository.js';
 import { ricaviPopbusPerRiempimento } from '../../../utils/maggiorazione-riempimento.js';
 import { verificaPagamento } from './acceptance.js';
 import { assertCanaryCycle, validateCanaryScope } from './popbus-canary-scope.js';
@@ -452,6 +453,8 @@ export async function verificaCicloFisicoTransazionale({
 // Fase preparatoria LIVE: persistenza riutilizzabile nella transazione del chiamante.
 // Non gestisce BEGIN/COMMIT/ROLLBACK e non autorizza il LIVE.
 async function persistiCicloFisicoInTransazioneV2({client, ciclo, pre, nowMs}) {
+  const commercial = await lockCommercialVehicle(client, pre.veicoloId);
+  if (!commercial.allowed) throw Object.assign(new Error('Veicolo non autorizzato commercialmente'), {status:409,code:'COMMERCIAL_BOOKING_DENIED'});
   const ids = pre.richiesteBloccate.map(r => Number(r.id));
     const meta = ciclo.missioni.map((m, i) => {
       const pix = {

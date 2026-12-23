@@ -1,7 +1,12 @@
 import { Router } from 'express';
 import { pool } from '../../db/db.js';
 import { disconnectAccountSockets } from '../../socket.js';
-import { anonymizeAccount } from '../../services/auth/anonymize-account.service.js';
+import {
+  activeCommitments,
+  describeCommitments,
+  inspectAccountLifecycleTx,
+  removeAccountTx
+} from '../../services/auth/account-lifecycle.service.js';
 import { processAccountRemovals } from '../../services/auth/account-removals.service.js';
 
 const router = Router();
@@ -32,60 +37,6 @@ async function isAdmin(db, id, lock = false) {
       AND eliminato_il IS NULL ${lock ? 'FOR SHARE' : ''}
   `, [id]);
   return rowCount > 0;
-}
-
-async function activeCommitments(db, id) {
-  const { rows } = await db.query(`
-    WITH commitments AS (
-      SELECT 'corse_attive' AS relation, 'corsa' AS tipo, c.id::text AS id,
-        c.stato::text AS stato, c.start_datetime::timestamptz AS data
-      FROM corse c JOIN veicolo v ON v.id = c.veicolo_id
-      WHERE (c.stato = 'in_corso' OR (
-        c.stato IN ('prenotabile', 'accettata', 'da_attivare') AND coalesce(c.fine_ciclo_operativo, c.arrivo_datetime,
-          c.start_datetime + c.durata, c.start_datetime) >= now()
-      )) AND (v.driver_id = $1 OR EXISTS (
-        SELECT 1 FROM prenotazioni p WHERE p.corsa_id = c.id AND p.cliente_id = $1
-      ))
-      UNION ALL
-      SELECT 'richieste_attive', 'richiesta', p.id::text, p.stato::text, p.expires_at::timestamptz
-      FROM pending p JOIN veicolo v ON v.id = p.veicolo_id
-      WHERE p.stato = 'pending' AND p.expires_at > now()
-        AND (p.cliente_id = $1 OR v.driver_id = $1)
-      UNION ALL
-      SELECT 'popbus_attivo', 'riserva_popbus', r.id::text, r.stato::text, r.expires_at::timestamptz
-      FROM popbus_riserve r JOIN corse c ON c.id = r.corsa_id
-      JOIN veicolo v ON v.id = c.veicolo_id
-      WHERE r.stato = 'riservata' AND r.expires_at > now()
-        AND (r.cliente_id = $1 OR v.driver_id = $1)
-      UNION ALL
-      SELECT 'popbus_attivo', 'attivazione_popbus', a.id::text, a.stato::text, a.arrivo::timestamptz
-      FROM popbus_attivazioni a
-      WHERE a.autista_id = $1 AND a.stato IN ('in_attesa_autista', 'confermata') AND a.arrivo >= now()
-      UNION ALL
-      SELECT 'popbus_attivo', 'richiesta_popbus', r.id::text, r.stato::text, r.start_datetime::timestamptz
-      FROM richieste_pop_bus r
-      WHERE r.cliente_id = $1 AND r.stato IN ('in_attesa', 'in_lavorazione') AND r.start_datetime >= now()
-      UNION ALL
-      SELECT 'assegnazioni_attive', 'assegnazione', a.id::text, a.stato::text, upper(a.intervallo_operativo)
-      FROM assegnazioni_conducenti a
-      WHERE (a.operatore_id = $1 OR a.conducente_id = $1) AND a.stato = 'assegnata'
-        AND upper(a.intervallo_operativo) > now()
-    ), ranked AS (
-      SELECT *, count(*) OVER (PARTITION BY relation)::int AS totale,
-        row_number() OVER (PARTITION BY relation ORDER BY data DESC NULLS LAST, tipo, id) AS posizione
-      FROM commitments
-    )
-    SELECT relation, tipo, id, stato, data, totale FROM ranked
-    WHERE posizione <= 10 ORDER BY relation, posizione
-  `, [id]);
-  return rows;
-}
-
-function describeCommitments(commitments) {
-  return {
-    dipendenze: [...new Set(commitments.map(item => item.relation))],
-    blocchi: commitments,
-  };
 }
 
 router.get('/utenti/:id/eliminazione', handle(async (req, res, id) => {
@@ -132,20 +83,32 @@ router.delete('/utenti/:id', handle(async (req, res, id) => {
       return res.status(404).json({ error: 'Utente non trovato.' });
     }
     if (!target.eliminato_il) {
-      await db.query('SELECT id FROM veicolo WHERE driver_id = $1 ORDER BY id FOR UPDATE', [id]);
-      const commitments = await activeCommitments(db, id);
-      if (commitments.length) {
-        const details = describeCommitments(commitments);
+
+      const removal = await removeAccountTx(db,id);
+
+      if(!removal.success){
+
         await db.query(`
-          INSERT INTO admin_eliminazioni_utenti (admin_id, utente_id, esito, dipendenze)
-          VALUES ($1, $2, 'bloccato', $3)
-        `, [req.user.id, id, details.dipendenze]);
+          INSERT INTO admin_eliminazioni_utenti
+            (admin_id,utente_id,esito,dipendenze)
+          VALUES ($1,$2,'bloccato',$3)
+        `,[
+          req.user.id,
+          id,
+          removal.blockers
+        ]);
+
         await db.query('COMMIT');
-        return res.status(409).json({ error: 'Sono presenti impegni operativi che bloccano l’eliminazione dell’account.',
-          ...details });
+
+        return res.status(409).json({
+          error:'Account con impegni finanziari o operativi da risolvere.',
+          code:'ACCOUNT_REMOVAL_BLOCKED',
+          dipendenze:removal.blockers,
+          blocchi:removal.operational,
+          financial:removal.financial
+        });
       }
-      await db.query("SET LOCAL turentu.anonimizzazione = 'on'");
-      await anonymizeAccount(db, id);
+
       await db.query(`
         INSERT INTO admin_eliminazioni_utenti (admin_id, utente_id, esito)
         VALUES ($1, $2, 'anonimizzato')

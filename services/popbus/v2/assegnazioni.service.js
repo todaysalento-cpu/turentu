@@ -1,3 +1,4 @@
+import { lockCommercialVehicle } from '../../production-guard/production-guard.repository.js';
 // Turentu — assegnazioni conducenti, indipendente da PIXEL e POPBUS.
 // Richiede un client pg con transazione BEGIN già aperta dal chiamante.
 // Non effettua COMMIT/ROLLBACK: il chiamante conferma o annulla l'intera operazione.
@@ -126,6 +127,8 @@ export async function assegnaConducente(client, input) {
   // Serializza le assegnazioni per operatore; il vincolo GiST tutela anche
   // contro concorrenza tra operatori diversi sul medesimo conducente.
   await client.query('SELECT pg_advisory_xact_lock($1::integer,$2::integer)', [731904, operatoreId]);
+  const commercialCheck = await lockCommercialVehicle(client, veicoloId);
+  if (!commercialCheck.allowed) throw Object.assign(new Error('Veicolo non autorizzato commercialmente'), {status:409,code:'COMMERCIAL_BOOKING_DENIED'});
   await verificaVeicolo(client, operatoreId, veicoloId);
   await verificaTarget(client, { corsaId, attivazioneId, veicoloId, operatoreId });
 

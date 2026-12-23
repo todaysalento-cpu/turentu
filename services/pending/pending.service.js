@@ -40,10 +40,26 @@ export async function createPendingFromSlot({ clienteId, slots, durata, posti_ri
  * @returns {number} Numero di record eliminati
  */
 export async function cleanupExpired() {
+  // PRODUCTION_LEGACY_EXPIRY_V3
+
+  // Non eliminare richieste associate a pagamenti Wallet.
   const { rowCount } = await pool.query(
-    `DELETE FROM pending WHERE expires_at < NOW() AND stato = 'pending'
-      AND ar_vincolata IS NOT TRUE`
+    `DELETE FROM pending
+      WHERE expires_at < NOW()
+        AND stato = 'pending'
+        AND ar_vincolata IS NOT TRUE
+        AND (
+          payment_intent_id IS NULL
+          OR left(payment_intent_id,7) <> 'wallet_'
+        )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM public.transazioni_wallet w
+          WHERE w.tipo = 'pagamento_corsa'
+            AND w.riferimento_id = pending.request_id::text
+        )`
   );
+
   const { rows: groups } = await pool.query(`
     SELECT id FROM ar_gruppi
     WHERE expires_at <= now() AND andata_tipo = 'privata' AND ritorno_tipo = 'privata'
@@ -54,6 +70,8 @@ export async function cleanupExpired() {
     try { await scadiPrivataAR(id); }
     catch (error) { console.error('[PRIVATE AR EXPIRY]', id, error.code ?? error.name); }
   }
+
+
   return rowCount;
 }
 

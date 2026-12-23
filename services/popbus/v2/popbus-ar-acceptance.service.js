@@ -1,3 +1,5 @@
+import { lockCommercialVehicle } from '../../production-guard/production-guard.repository.js';
+
 function fail(message, code = 'POPBUS_AR_INVALID', status = 409) {
   const error = new Error(message);
   error.code = code;
@@ -84,6 +86,11 @@ export async function registraAccettazioneProvvisoriaPopbus(
     Number(attivazione.driver_id) !== Number(operatoreId)
   ) {
     fail('Operatore non autorizzato', 'POPBUS_AR_FORBIDDEN', 403);
+  }
+
+  const commercial = await lockCommercialVehicle(client, attivazione.veicolo_id);
+  if (!commercial.allowed) {
+    fail('Veicolo non abilitato commercialmente', 'COMMERCIAL_BOOKING_DENIED', 409);
   }
 
   const { rows: offerte } = await client.query(

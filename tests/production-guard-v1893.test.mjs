@@ -1,0 +1,16 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {getWalletBalance,lockWalletUser} from '../services/payments/wallet-balance.service.js';
+const mock=(b,r)=>({query:async()=>({rows:[{balance_cents:b,reserved_cents:r}]})});
+test('Wallet vuoto',async()=>assert.equal((await getWalletBalance(mock(0,0),1)).availableCents,0));
+test('Saldo senza riserve',async()=>assert.equal((await getWalletBalance(mock(20000,0),1)).availableCents,20000));
+test('Riserva AR',async()=>assert.equal((await getWalletBalance(mock(20000,12000),1)).availableCents,8000));
+test('Saldo interamente riservato',async()=>assert.equal((await getWalletBalance(mock(12000,12000),1)).availableCents,0));
+test('Saldo insufficiente rilevato',async()=>assert.equal((await getWalletBalance(mock(10000,12000),1)).overdrawn,true));
+test('Importo non valido',async()=>assert.rejects(()=>getWalletBalance(mock(100.5,0),1),/INVALID_WALLET_BALANCE/));
+test('Riserva negativa',async()=>assert.rejects(()=>getWalletBalance(mock(10000,-1),1),/INVALID_WALLET_BALANCE/));
+test('Utente non valido',async()=>assert.rejects(()=>getWalletBalance(mock(0,0),0),/INVALID_WALLET_USER/));
+test('Lock utente attivo',async()=>{const c={query:async(sql)=>{assert.match(sql,/FOR UPDATE/);return {rowCount:1,rows:[{id:1,eliminato_il:null}]}}};assert.equal((await lockWalletUser(c,1)).id,1)});
+test('Utente inesistente',async()=>assert.rejects(()=>lockWalletUser({query:async()=>({rowCount:0,rows:[]})},1),/WALLET_USER_UNAVAILABLE/));
+test('Utente eliminato',async()=>assert.rejects(()=>lockWalletUser({query:async()=>({rowCount:1,rows:[{id:1,eliminato_il:new Date()}]})},1),/WALLET_USER_UNAVAILABLE/));
+test('Errore database propagato',async()=>assert.rejects(()=>getWalletBalance({query:async()=>{throw Error('DATABASE_ERROR')}},1),/DATABASE_ERROR/));

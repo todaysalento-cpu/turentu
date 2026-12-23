@@ -4,6 +4,7 @@ import * as turf from '@turf/turf';
 import { createHash } from 'node:crypto';
 import ngeohash from 'ngeohash';
 import { redisClient } from '../../redis.js';
+import { getCommercialVehicleIds } from '../production-guard/production-guard.repository.js';
 import { pool } from '../../db/db.js';
 import { loadCachesUltra, CacheStore } from './search.cache.js';
 import { filterDisponibilita } from './engine/availability.engine.js';
@@ -330,6 +331,8 @@ async function getOccupazioneSegmenti(
 
 export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale = false, prenotazioneCatalogo = false } = {}) {
     await loadCachesUltra();
+    const commercialIds = await getCommercialVehicleIds(pool);
+    if (commercialIds.size === 0) return [];
 
     let lat = Number(richiesta.coord?.lat ?? richiesta.lat);
     let lon = Number(
@@ -479,7 +482,8 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
         if (!tratta || (tratta.stato_temporale !== 'flessibile' && !tratta.partenza_prevista)) return null;
         if (tratta.stato_temporale === 'flessibile' && tratta.direzione !== 'ritorno') return null;
         const corsa = CacheStore.corseCache.get(Number(tratta.corsa_id));
-        if (!corsa || corsa.tipo_corsa !== 'condivisa' || corsa.stato !== 'prenotabile') return null;
+        if (!corsa || !commercialIds.has(Number(corsa.veicolo_id))) return null;
+        if (corsa.tipo_corsa !== 'condivisa' || corsa.stato !== 'prenotabile') return null;
         return {
             ...corsa,
             tratta_id: Number(tratta.id),
@@ -740,6 +744,7 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
         await Promise.all(
             veicoliEntries.map(
                 async ([veicoloId, disp]) => {
+                    if (!commercialIds.has(Number(veicoloId))) return null;
                     const latVeicolo =
                         isImmediata &&
                         disp.lat_live !== null &&
@@ -945,7 +950,7 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
         const veicoliDisponibiliEntries = Array.from(
             CacheStore.veicoloToDisponibilita.entries()
         ).filter(
-            ([_, disp]) => disp.disponibile === true
+            ([id, disp]) => commercialIds.has(Number(id)) && disp.disponibile === true
         );
 
         const veicoliDisponibiliIds =
@@ -953,6 +958,7 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
                 ([id, _]) => id
             );
 
+        if (veicoliDisponibiliIds.length > 0) {
         let kmAvvFallback = 0;
         let kmRipFallback = 0;
 
@@ -1359,6 +1365,7 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
         } else if (!strictL1 && !prenotazioneCatalogo && !richiesta.evento_id &&
                    fermate?.salita?.fermata_id && fermate?.discesa?.fermata_id) {
             risultatiFinali.push(virtualPopSlot);
+        }
         }
     }
 

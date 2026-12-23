@@ -19,9 +19,12 @@ const code = [
 ].join('\n');
 function harness({ stato = 'pendente', importo = 10, corsa_id = null, tipo = 'prenota', pending = null } = {}) {
   const row = { id: 1, stato, importo, currency: 'eur', corsa_id };
-  const calls = { writes: 0, created: 0, pendingUpdates: 0, emitted: 0, capture: 0 };
+  const calls = { writes: 0, created: 0, pendingUpdates: 0, emitted: 0, capture: 0, reconciliations: 0 };
   const client = {
     async query(sql, params) {
+        // MOCK_AR_V186
+        if (/SELECT ar_group_id FROM public.pending/.test(sql)) return {rowCount:0,rows:[]};
+
       if (/^SELECT p\.id/i.test(sql.trim())) return { rowCount: 1, rows: [{ ...row }] };
       if (/^UPDATE public\.pagamenti/i.test(sql.trim())) {
         row.stato = params[0]; calls.writes++;
@@ -32,6 +35,10 @@ function harness({ stato = 'pendente', importo = 10, corsa_id = null, tipo = 'pr
     }
   };
   const context = vm.createContext({
+    async reconcileNccCapture(client,intent) { // NCC_WEBHOOK_TEST_V188D34
+      calls.reconciliations++;
+      return {status:'anomaly',code:'NCC_CAPTURE_NOT_RECONCILED'};
+    },
     console: { log() {}, warn() {}, error() {} },
     pendingService: {
       async getPendingById() { return pending; },
@@ -60,9 +67,10 @@ test('NCC succeeded non cattura e non anticipa la riconciliazione', async () => 
   assert.equal(h.calls.emitted, 0);
   assert.equal(source.includes('paymentIntents.capture'), false);
 });
-test('importo non NCC errato non conferma il pagamento', async () => {
+test('incasso incoerente delegato alla riconciliazione', async () => {
   const h = harness();
-  await assert.rejects(() => h.handlePaymentSuccess({ intent: h.intent({ amount_received: 999 }), tipo: 'prenota', client: h.client, notifiche: [] }), /non coerente/);
+  await h.handlePaymentSuccess({ intent: h.intent({ amount_received: 999 }), tipo: 'prenota', client: h.client, notifiche: [] });
+  assert.equal(h.calls.reconciliations, 1);
   assert.equal(h.row.stato, 'pendente');
 });
 test('evento fallito dopo pagato non retrocede lo stato', async () => {
@@ -71,22 +79,26 @@ test('evento fallito dopo pagato non retrocede lo stato', async () => {
   assert.equal(h.row.stato, 'pagato');
   assert.equal(h.calls.writes, 0);
 });
-test('richiedi duplicato crea una sola corsa', async () => {
+test('richiedi duplicato non crea corse', async () => {
   const h = harness({ pending: { id: 12, veicolo_id: 2 } });
   const args = { intent: h.intent(), tipo: 'richiedi', pendingId: 12, roomId: 12, client: h.client, notifiche: [] };
   await h.handlePaymentSuccess(args);
   await h.handlePaymentSuccess(args);
-  assert.equal(h.row.stato, 'pagato');
-  assert.equal(h.calls.created, 1);
-  assert.equal(h.calls.pendingUpdates, 1);
+  assert.equal(h.row.stato, 'pendente');
+  assert.equal(h.calls.created, 0);
+  assert.equal(h.calls.pendingUpdates, 0);
+  assert.equal(h.calls.reconciliations, 2);
 });
 test('pagato non viene riportato ad autorizzazione', async () => {
   const h = harness({ stato: 'pagato' });
   assert.equal(await h.aggiornaStato('pi_mock', 'autorizzazione', h.client, h.intent({ status: 'requires_capture' })), false);
   assert.equal(h.row.stato, 'pagato');
 });
-test('richiedi con pending mancante segnala errore (rollback necessario nel router)', async () => {
+test('richiedi senza pending non crea corse', async () => {
   const h = harness({ pending: null });
-  await assert.rejects(() => h.handlePaymentSuccess({ intent: h.intent(), tipo: 'richiedi', pendingId: 12, roomId: 12, client: h.client, notifiche: [] }), /non trovato/);
-  assert.equal(h.row.stato, 'pagato'); // Il mock non ha transazioni: il router deve eseguire ROLLBACK.
+  await h.handlePaymentSuccess({ intent: h.intent(), tipo: 'richiedi', pendingId: 12, client: h.client, notifiche: [] });
+  assert.equal(h.row.stato, 'pendente');
+  assert.equal(h.calls.created, 0);
+  assert.equal(h.calls.pendingUpdates, 0);
+  assert.equal(h.calls.reconciliations, 1);
 });

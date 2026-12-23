@@ -1,3 +1,4 @@
+import { COMMISSIONE_BPS } from '../../services/payments/contabilizzazione.service.js';
 // routes/admin/impostazioni.routes.js
 import express from 'express';
 const router = express.Router();
@@ -6,7 +7,7 @@ const router = express.Router();
 router.get('/', async (req, res) => {
   try {
     const settings = {
-      commissioneDefault: 10,
+      commissioneDefault: COMMISSIONE_BPS / 100,
       valuta: 'EUR',
     };
     res.json({ message: 'Impostazioni admin', settings });

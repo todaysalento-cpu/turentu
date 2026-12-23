@@ -1,5 +1,5 @@
 
-const COMMISSIONE_BPS = 1500;
+export const COMMISSIONE_BPS = 1500;
 
 export function calcolaCompetenze(importoEuro) {
   const importo = Number(importoEuro);

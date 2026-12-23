@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import pg from 'pg';
+import {randomUUID} from 'node:crypto';
+import {reserveWallet} from '../services/payments/wallet-reservation.service.js';
+import {getWalletBalance} from '../services/payments/wallet-balance.service.js';
+const u=new URL(process.env.DATABASE_URL);
+if(u.hostname!=='127.0.0.1'||u.pathname!=='/turentu_production_guard_test')throw Error('DATABASE NON SICURO');
+const c=new pg.Client({connectionString:u.toString(),ssl:false});
+let passed=0;
+const pass=n=>{passed++;console.log('PASS '+passed+' - '+n)};
+await c.connect();
+try {
+const d=(await c.query('SELECT current_database() AS db,host(inet_server_addr()) AS host')).rows[0];
+if(d.db!=='turentu_production_guard_test'||d.host!=='127.0.0.1')throw Error('DATABASE NON SICURO');
+await c.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+const createUser=async()=>Number((await c.query('INSERT INTO public.utente(nome,email,tipo,password,ambiente_operativo) VALUES($1,$2,$3,$4,$5) RETURNING id',['WALLET TEST',randomUUID()+'@example.invalid','cliente','test-disabled','test'])).rows[0].id);
+const a=await createUser();
+const b=await createUser();
+await c.query('INSERT INTO public.transazioni_wallet(utente_id,importo,tipo,riferimento_id) VALUES($1,$2,$3,$4)',[a,200,'RICARICA_WALLET',randomUUID()]);
+const ref=randomUUID();
+const req={userId:a,service:'viaggi_ar',referenceId:ref,amountCents:12000};
+assert.equal((await getWalletBalance(c,a)).availableCents,20000);pass('Saldo iniziale 200 euro');
+const r=await reserveWallet(c,req);
+assert.equal(r.alreadyReserved,false);pass('Riserva AR 120 euro');
+assert.deepEqual(await getWalletBalance(c,a),{balanceCents:20000,reservedCents:12000,availableCents:8000,overdrawn:false});pass('Saldo disponibile 80 euro');
+const dup=await reserveWallet(c,req);
+assert.equal(dup.alreadyReserved,true);assert.equal(dup.reservation.id,r.reservation.id);pass('Idempotenza riserva');
+await assert.rejects(()=>reserveWallet(c,{...req,amountCents:13000}),/WALLET_RESERVATION_CONFLICT/);pass('Importo duplicato incoerente bloccato');
+await assert.rejects(()=>reserveWallet(c,{...req,userId:b}),/WALLET_RESERVATION_CONFLICT/);pass('Cliente differente bloccato');
+await reserveWallet(c,{...req,referenceId:randomUUID(),amountCents:5000});pass('Seconda riserva 50 euro');
+assert.equal((await getWalletBalance(c,a)).availableCents,3000);pass('Saldo disponibile 30 euro');
+await assert.rejects(()=>reserveWallet(c,{...req,referenceId:randomUUID(),amountCents:4000}),/WALLET_INSUFFICIENT_FUNDS/);pass('Spesa eccedente bloccata');
+await assert.rejects(()=>reserveWallet(c,{...req,userId:b,referenceId:randomUUID()}),/WALLET_INSUFFICIENT_FUNDS/);pass('Wallet vuoto bloccato');
+assert.equal((await c.query('SELECT COUNT(*) AS n FROM public.wallet_riserve WHERE utente_id=$1',[a])).rows[0].n,'2');pass('Nessuna riserva duplicata');
+assert.equal((await c.query('SELECT COUNT(*) AS n FROM public.transazioni_wallet WHERE utente_id=$1',[a])).rows[0].n,'1');pass('Nessun addebito anticipato');
+console.log('RISULTATO '+passed+'/12 PASS');
+} finally {await c.query('ROLLBACK');await c.end();console.log('ROLLBACK ESEGUITO')}

@@ -583,6 +583,121 @@ router.post('/:id/accetta', async (req, res) => {
       }
 
       let prezzoConfermato = pRow.prezzo;
+
+      // PRODUCTION_WALLET_ACCEPTANCE_INTEGRITY_V1
+      const walletAcceptance = String(
+        pRow.payment_intent_id || ''
+      ).startsWith('wallet_');
+
+      if(walletAcceptance) {
+
+        const failWallet = code => {
+          throw Object.assign(
+            new Error(code),
+            {status:409,code}
+          );
+        };
+
+        if(
+          isPopBus ||
+          pRow.tipo_corsa !== 'privata' ||
+          corsa.tipo_corsa !== 'privata' ||
+          pRow.ar_group_id != null ||
+          pRow.ar_tratta != null ||
+          pRow.ar_vincolata === true
+        ) {
+          failWallet('WALLET_ACCEPTANCE_SERVICE_UNSUPPORTED');
+        }
+
+        if(!nuovaPrenotazione?.id ||
+           String(nuovaPrenotazione.id) !== String(prenotazioneId)) {
+          failWallet('WALLET_ACCEPTANCE_BOOKING_REQUIRED');
+        }
+
+        const reference = String(pRow.request_id || '');
+
+        if(
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(reference) ||
+          pRow.payment_intent_id !== 'wallet_'+reference
+        ) {
+          failWallet('WALLET_ACCEPTANCE_REFERENCE_INVALID');
+        }
+
+        const owner = await client.query(
+          'SELECT id FROM public.utente WHERE id=$1 FOR UPDATE NOWAIT',
+          [pRow.cliente_id]
+        );
+
+        if(owner.rowCount !== 1) {
+          failWallet('WALLET_ACCEPTANCE_OWNER_NOT_FOUND');
+        }
+
+        const ledger = await client.query(
+          `SELECT id,utente_id,tipo,importo,
+                   importo = -$2::numeric AS amount_matches,
+                   importo < 0 AS negative_amount
+            FROM public.transazioni_wallet
+            WHERE riferimento_id=$1
+              AND tipo IN ('pagamento_corsa','RIMBORSO_CORSA')`,
+          [reference,pRow.prezzo]
+        );
+
+        const debits = ledger.rows.filter(
+          r=>r.tipo==='pagamento_corsa'
+        );
+
+        const refunds = ledger.rows.filter(
+          r=>r.tipo==='RIMBORSO_CORSA'
+        );
+
+        if(debits.length !== 1) {
+          failWallet('WALLET_ACCEPTANCE_DEBIT_CONFLICT');
+        }
+
+        if(refunds.length !== 0) {
+          failWallet('WALLET_ACCEPTANCE_ALREADY_REFUNDED');
+        }
+
+        const debit = debits[0];
+
+        if(String(debit.utente_id) !== String(pRow.cliente_id)) {
+          failWallet('WALLET_ACCEPTANCE_OWNER_CONFLICT');
+        }
+
+        if(debit.amount_matches !== true ||
+           debit.negative_amount !== true) {
+          failWallet('WALLET_ACCEPTANCE_AMOUNT_CONFLICT');
+        }
+
+        const frozen = await client.query(
+          `UPDATE public.prenotazioni
+            SET prezzo_totale=$1::numeric
+            WHERE id=$2
+              AND cliente_id=$3
+              AND corsa_id=$4
+              AND ar_group_id IS NULL
+              AND ar_tratta IS NULL
+              AND (
+                prezzo_totale IS NULL OR
+                prezzo_totale=$1::numeric
+              )
+            RETURNING prezzo_totale`,
+          [
+            pRow.prezzo,
+            prenotazioneId,
+            pRow.cliente_id,
+            corsa.id
+          ]
+        );
+
+        if(frozen.rowCount !== 1) {
+          failWallet('WALLET_ACCEPTANCE_BOOKING_AMOUNT_CONFLICT');
+        }
+
+        prezzoConfermato = frozen.rows[0].prezzo_totale;
+        nuovaPrenotazione.prezzo_totale = prezzoConfermato;
+
+      }
       // MODELLO A: controlli di coerenza economica prima di registrare il pagamento.
       // La prenotazione (anche se creata internamente da createCorsaFromPending)
       // deve aver già congelato il totale e ricalcolato tutte le quote.
@@ -677,13 +792,21 @@ router.post('/:id/accetta', async (req, res) => {
        }
 
       if (pRow.payment_intent_id && prenotazioneId) {
-        await client.query(
+        const paymentWrite = await client.query(
           `INSERT INTO pagamenti (prenotazione_id, importo, stato, stripe_payment_intent, corsa_id, updated_at)
             VALUES ($1, $2, 'autorizzazione', $3, $4, NOW())
             ON CONFLICT (stripe_payment_intent) 
-            DO UPDATE SET prenotazione_id = $1, corsa_id = $4`,
+            DO UPDATE SET prenotazione_id = $1, corsa_id = $4
+            WHERE pagamenti.stato = 'autorizzazione'
+              AND (pagamenti.prenotazione_id IS NULL OR pagamenti.prenotazione_id = EXCLUDED.prenotazione_id)
+              AND (pagamenti.corsa_id IS NULL OR pagamenti.corsa_id = EXCLUDED.corsa_id)
+              AND (
+                left(EXCLUDED.stripe_payment_intent,7) <> 'wallet_'
+                OR pagamenti.importo = EXCLUDED.importo
+              )`,
           [prenotazioneId, pRow.prezzo, pRow.payment_intent_id, corsa.id]
         );
+        if (paymentWrite.rowCount !== 1) throw Object.assign(new Error('PaymentIntent non associabile alla prenotazione'), {status:409,code:'NCC_PAYMENT_OWNERSHIP_CONFLICT'});
       }
 
       await client.query(
@@ -743,7 +866,24 @@ router.post('/:id/accetta', async (req, res) => {
         'MODALITA_ASSEGNAZIONE_NON_CONSENTITA',
         'NCC_CICLO_OPERATIVO_INVALIDO'
       ].includes(err.code)) {
-        await pool.query(`UPDATE pending SET stato = 'rifiutata' WHERE id = $1 AND stato = 'pending'`, [id]);
+
+// PRODUCTION_WALLET_REJECTION_V2
+await pool.query(`
+  UPDATE public.pending
+  SET stato = 'rifiutata'
+  WHERE id = $1
+    AND stato = 'pending'
+    AND (
+      payment_intent_id IS NULL
+      OR left(payment_intent_id,7) <> 'wallet_'
+    )
+    AND NOT EXISTS (
+      SELECT 1
+      FROM public.transazioni_wallet w
+      WHERE w.tipo = 'pagamento_corsa'
+        AND w.riferimento_id = pending.request_id::text
+    )
+`, [id]);
       }
     } catch (cleanupErr) {
       console.error('❌ Impossibile pulire lo stato della richiesta fallita:', cleanupErr);

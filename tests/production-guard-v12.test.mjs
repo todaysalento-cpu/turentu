@@ -1,0 +1,13 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { checkVehicleCommercialEligibility as check, getCommercialVehicleIds as list } from '../services/production-guard/production-guard.repository.js';
+const valid={vehicle_id:1,operator_type:'autista',operator_deleted_at:null,operator_mode:'flotta',operator_environment:'produzione',vehicle_environment:'produzione',commercial_enabled:true,vehicle_status:'attivo',verification_status:'verificato',license_number:'TEST-001',license_city:'Lecce'};
+const db=rows=>({query:async()=>({rows})});
+test('Veicolo autorizzato',async()=>assert.equal((await check(db([valid]),1)).allowed,true));
+test('Veicolo inesistente',async()=>assert.equal((await check(db([]),1)).allowed,false));
+test('ID non valido',async()=>assert.equal((await check(db([valid]),0)).allowed,false));
+test('Operatore mancante',async()=>assert.equal((await check(db([{...valid,operator_type:null}]),1)).allowed,false));
+test('Errore database fail closed',async()=>assert.equal((await check({query:async()=>{throw Error('offline')}},1)).allowed,false));
+test('Lista esclude veicoli TEST',async()=>assert.deepEqual([...await list(db([valid,{...valid,vehicle_id:2,vehicle_environment:'test'}]))],[1]));
+test('Lista vuota',async()=>assert.equal((await list(db([]))).size,0));
+test('Errore lista non autorizza veicoli',async()=>assert.rejects(()=>list({query:async()=>{throw Error('offline')}})));

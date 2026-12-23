@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import pg from 'pg';
+import {randomUUID} from 'node:crypto';
+import {reserveWallet} from '../services/payments/wallet-reservation.service.js';
+import {captureWallet} from '../services/payments/wallet-capture.service.js';
+import {creditWalletRecharge} from '../services/payments/wallet-recharge.service.js';
+import {getWalletBalance} from '../services/payments/wallet-balance.service.js';
+const u=new URL(process.env.DATABASE_URL);
+if(u.hostname!=='127.0.0.1'||u.pathname!=='/turentu_production_guard_test')throw Error('DATABASE NON SICURO');
+const c=new pg.Client({connectionString:u.toString(),ssl:false});
+let passed=0;
+const pass=n=>console.log('PASS '+(++passed)+' - '+n);
+await c.connect();
+try{
+const d=(await c.query('SELECT current_database() AS db,host(inet_server_addr()) AS host')).rows[0];
+if(d.db!=='turentu_production_guard_test'||d.host!=='127.0.0.1')throw Error('DATABASE NON SICURO');
+await c.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+const userId=Number((await c.query('INSERT INTO public.utente(nome,email,tipo,password,ambiente_operativo) VALUES($1,$2,$3,$4,$5) RETURNING id',['WALLET INTEGRATION TEST',randomUUID()+'@example.invalid','cliente','test-disabled','test'])).rows[0].id);
+await c.query('INSERT INTO public.transazioni_wallet(utente_id,importo,tipo,riferimento_id) VALUES($1,$2,$3,$4)',[userId,200,'RICARICA_WALLET',randomUUID()]);
+const r=await reserveWallet(c,{userId,service:'viaggi_ar',referenceId:randomUUID(),amountCents:12000});
+assert.equal((await getWalletBalance(c,userId)).availableCents,8000);pass('Disponibile iniziale 80 euro');
+const intent={id:'pi_test_'+randomUUID(),metadata:{tipo:'RICARICA_WALLET',clienteId:String(userId)},status:'succeeded',currency:'eur',amount:10000,amount_received:10000};
+const recharge=await creditWalletRecharge(c,intent,userId);
+assert.equal(recharge.alreadyCredited,false);pass('Ricarica registrata');
+assert.equal(recharge.saldo_contabile,300);pass('Contabile 300 euro');
+assert.equal(recharge.saldo_riservato,120);pass('Riserva invariata');
+assert.equal(recharge.nuovo_saldo,180);pass('Disponibile 180 euro');
+assert.equal(recharge.saldo_disponibile,180);pass('Compatibilita risposta API');
+const dup=await creditWalletRecharge(c,intent,userId);
+assert.equal(dup.alreadyCredited,true);assert.equal(dup.nuovo_saldo,180);pass('Ricarica duplicata idempotente');
+await assert.rejects(()=>reserveWallet(c,{userId,service:'viaggi_ar',referenceId:randomUUID(),amountCents:19000}),/WALLET_INSUFFICIENT_FUNDS/);pass('Fondi riservati non spendibili');
+await captureWallet(c,{userId,reservationId:r.reservation.id,amountCents:12000});
+assert.deepEqual(await getWalletBalance(c,userId),{balanceCents:18000,reservedCents:0,availableCents:18000,overdrawn:false});pass('Cattura finale coerente');
+const after=await creditWalletRecharge(c,intent,userId);
+assert.equal(after.nuovo_saldo,180);assert.equal(after.saldo_riservato,0);pass('Ricarica idempotente dopo cattura');
+console.log('RISULTATO '+passed+'/10 PASS');
+}finally{await c.query('ROLLBACK');await c.end();console.log('ROLLBACK ESEGUITO')}

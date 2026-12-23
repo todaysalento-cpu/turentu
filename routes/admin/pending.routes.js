@@ -1,5 +1,13 @@
 import express from 'express';
 import { pool } from '../../db/db.js';
+import {
+  refundPrivatePendingWalletTx
+} from '../../services/payments/wallet-refund.service.js';
+
+import {
+  runTransactionWithRetry
+} from '../../services/payments/transaction-retry.service.js';
+
 import { authMiddleware, requireRole } from '../../middleware/auth.js';
 
 const router = express.Router();
@@ -29,9 +37,69 @@ router.patch('/:id/update-status', authMiddleware, requireRole('Admin', 'admin')
   const { nuovo_stato } = req.body; 
 
   try {
-    const result = await pool.query(
-      'UPDATE pending SET stato = $1 WHERE id = $2 RETURNING *',
-      [nuovo_stato, id]
+    // PRODUCTION_WALLET_REJECTION_V2
+
+    const result = await runTransactionWithRetry(
+      pool,
+      async client => {
+
+        const locked = await client.query(`
+          SELECT p.*,
+            (
+              COALESCE(left(p.payment_intent_id,7)
+                = 'wallet_',false)
+              OR EXISTS (
+                SELECT 1
+                FROM public.transazioni_wallet w
+                WHERE w.tipo = 'pagamento_corsa'
+                  AND w.riferimento_id =
+                    p.request_id::text
+              )
+            ) AS wallet_protected
+          FROM public.pending p
+          WHERE p.id = $1
+          FOR UPDATE OF p NOWAIT
+        `,[id]);
+
+        if(locked.rowCount === 0) {
+          return locked;
+        }
+
+        const pending = locked.rows[0];
+
+        if(pending.wallet_protected) {
+
+          if(nuovo_stato === pending.stato) {
+            return locked;
+          }
+
+          if(!['rifiutata','rifiutato'].includes(
+            nuovo_stato
+          )) {
+            throw Object.assign(
+              new Error('WALLET_ADMIN_TRANSITION_BLOCKED'),
+              {
+                code:'WALLET_ADMIN_TRANSITION_BLOCKED',
+                status:409
+              }
+            );
+          }
+
+          await refundPrivatePendingWalletTx(
+            client,id,'rejected'
+          );
+
+          return client.query(
+            'SELECT * FROM public.pending WHERE id=$1',
+            [id]
+          );
+        }
+
+        return client.query(
+          'UPDATE pending SET stato = $1 WHERE id = $2 RETURNING *',
+          [nuovo_stato,id]
+        );
+      }
     );
     
     if (result.rowCount === 0) {
@@ -41,7 +109,10 @@ router.patch('/:id/update-status', authMiddleware, requireRole('Admin', 'admin')
     res.json({ success: true, data: result.rows[0] });
   } catch (err) {
     console.error('Errore aggiornamento stato pending:', err);
-    res.status(500).json({ error: 'Errore aggiornamento stato' });
+    res.status(err.status === 409 ? 409 : 500).json({
+      error: 'Errore aggiornamento stato',
+      ...(err.status === 409 ? {code:err.code} : {})
+    });
   }
 });
 

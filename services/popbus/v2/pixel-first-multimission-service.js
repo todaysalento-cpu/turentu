@@ -1,3 +1,4 @@
+import { lockCommercialVehicle, getCommercialVehicleIds } from '../../production-guard/production-guard.repository.js';
 import { ricaviPopbusPerRiempimento } from '../../../utils/maggiorazione-riempimento.js';
 // TURENTU ÔÇö PIXEL-first, coppie multimissione: integrazione transazionale controllata.
 // PIXEL e' l'unico produttore di direttrici. Nessuna scrittura fuori da BEGIN.
@@ -159,7 +160,8 @@ async function candidates(client, now, opportunityIds = null, historicalPhysical
     FROM nodi_territoriali WHERE id=ANY($1::bigint[]) AND attivo=TRUE`,[nodeIds]);
   if (nodi.length !== nodeIds.length) fail('nodo PIXEL mancante/inattivo');
   const byNode = new Map(nodi.map(n=>[Number(n.id),n]));
-  const {rows:vehicles} = await client.query(`SELECT v.id,v.driver_id,v.posti_totali,v.maggiorazione_riempimento_percentuale,t.euro_km,
+  const commercialIds = await getCommercialVehicleIds(client);
+  const {rows:allVehicles} = await client.query(`SELECT v.id,v.driver_id,v.posti_totali,v.maggiorazione_riempimento_percentuale,t.euro_km,
     to_jsonb(v)->>'tipo' AS tipo_veicolo,
     dv.start,dv.fine,dv.giorni_esclusi,dv.inattivita,
     ST_Y(COALESCE(dv.coord,v.coord)::geometry) AS lat,
@@ -170,6 +172,7 @@ async function candidates(client, now, opportunityIds = null, historicalPhysical
     WHERE v.stato IS DISTINCT FROM 'eliminato' AND v.driver_id > 0 AND v.posti_totali>0
       AND COALESCE(dv.coord,v.coord) IS NOT NULL${canary ? ' AND v.id=$1 AND v.driver_id=$2' : ''} ORDER BY v.id`,
     canary ? [canary.vehicleId, canary.operatorId] : []);
+  const vehicles = allVehicles.filter(v => commercialIds.has(Number(v.id)));
   // Una configurazione del turno per ogni veicolo resta una scelta diversa
   // per l'ottimizzazione: capienza/margine sono ricalcolati in transazione.
   if (vehicles.length > limits.veicoli) fail('limite veicoli raggiunto: niente troncamento');
@@ -342,6 +345,8 @@ async function lockAndPersist(client, chosen, snapshot, mode, now) {
   const {rows:reserved}=await client.query(`SELECT richiesta_id FROM popbus_attivazione_richieste
     WHERE richiesta_id=ANY($1::integer[]) AND attiva=TRUE LIMIT 1`,[ids]);
   if (reserved.length) fail('richiesta gia riservata da altra attivazione');
+  const commercial = await lockCommercialVehicle(client, chosen.veicolo);
+  if (!commercial.allowed) throw Object.assign(new Error('Veicolo non autorizzato commercialmente'), {status:409,code:'COMMERCIAL_BOOKING_DENIED'});
   const {rows:vs}=await client.query("SELECT id,driver_id,posti_totali,coord,maggiorazione_riempimento_percentuale FROM veicolo WHERE id=$1 AND stato IS DISTINCT FROM 'eliminato' FOR UPDATE",[chosen.veicolo]);
   const v=vs[0];
   if (!v || !positive(v.driver_id)) fail('veicolo scomparso o titolare assente');

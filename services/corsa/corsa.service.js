@@ -1,3 +1,4 @@
+import { lockCommercialVehicle } from '../production-guard/production-guard.repository.js';
 import { pool } from '../../db/db.js';
 import * as prenotazioneService from '../prenotazione/prenotazione.service.js';
 import { CacheManager } from '../../utils/cacheManager.js';
@@ -62,35 +63,19 @@ export async function createCorsaFromDirettrice(direttriceId, autistaId, client)
         }
     }
 
-    // 3. Ricerca sicura del veicolo
+    const { rows: candidates } = await client.query(`SELECT id, posti_totali FROM public.veicolo WHERE driver_id=$1 AND posti_totali >= $2 ORDER BY id`, [autistaId, postiPrenotatiTotali]);
     let veicoloIdFinal = null;
-    let postiTotaliFinal = 4; // Fallback di sicurezza
-
-    const veicoloRes = await client.query(`
-        SELECT id, posti_totali FROM veicolo WHERE driver_id = $1 LIMIT 1`, 
-        [autistaId]
-    );
-
-    if (veicoloRes.rows.length > 0) {
-        veicoloIdFinal = veicoloRes.rows[0].id;
-        postiTotaliFinal = veicoloRes.rows[0].posti_totali || 4;
-    } else {
-        const segVeicoloRes = await client.query(`
-            SELECT v.id, v.posti_totali 
-            FROM segmenti s
-            JOIN veicolo v ON v.id = s.veicolo_id
-            WHERE s.direttrice_id = $1 AND s.stato = 'attivo'
-            LIMIT 1`, [direttriceId]
-        );
-        if (segVeicoloRes.rows.length > 0) {
-            veicoloIdFinal = segVeicoloRes.rows[0].id;
-            postiTotaliFinal = segVeicoloRes.rows[0].posti_totali || 4;
-        }
+    let postiTotaliFinal = 0;
+    for (const candidate of candidates) {
+        const commercial = await lockCommercialVehicle(client, candidate.id);
+        if (!commercial.allowed) continue;
+        const { rows: current } = await client.query(`SELECT id, posti_totali FROM public.veicolo WHERE id=$1 AND driver_id=$2 AND posti_totali >= $3`, [candidate.id, autistaId, postiPrenotatiTotali]);
+        if (!current.length) continue;
+        veicoloIdFinal = current[0].id;
+        postiTotaliFinal = Number(current[0].posti_totali);
+        break;
     }
-
-    if (!veicoloIdFinal) {
-        throw new Error(`Impossibile determinare il veicolo per la creazione della corsa PopBus (Direttrice ${direttriceId}, Autista ${autistaId}).`);
-    }
+    if (!veicoloIdFinal || postiPrenotatiTotali <= 0) throw Object.assign(new Error('Nessun veicolo autorizzato e capiente'), {status:409,code:'COMMERCIAL_LEGACY_POPBUS_DENIED'});
 
     const postiDisponibiliFinal = Math.max(0, postiTotaliFinal - postiPrenotatiTotali);
     let distanzaKm = Number(d.distanza_totale_km || 0);
@@ -284,6 +269,11 @@ export async function createCorsaFromPending(pending, veicolo, client, isPopBus 
         corsa = await createCorsaFromDirettrice(pending.direttrice_id, autistaId, client);
     } else {
         // --- LOGICA PRIVATE / CONDIVISA ---
+        const commercialVehicleId = veicolo?.id ?? pending.veicolo_id;
+        if (veicolo?.id != null && pending.veicolo_id != null && Number(veicolo.id) !== Number(pending.veicolo_id)) throw Object.assign(new Error('Veicolo incoerente con la prenotazione'), {status:409,code:'COMMERCIAL_VEHICLE_MISMATCH'});
+        const commercial = await lockCommercialVehicle(client, commercialVehicleId);
+        if (!commercial.allowed) throw Object.assign(new Error('Veicolo non autorizzato commercialmente'), {status:409,code:'COMMERCIAL_CONVERSION_DENIED'});
+
         const startDatetime = new Date(pending.start_datetime || pending.startDatetime);
         const rawDurata = pending.durataMinuti ?? pending.durata_minuti ?? pending.durata;
          const durataMin = typeof rawDurata === 'string' && rawDurata.includes(':')

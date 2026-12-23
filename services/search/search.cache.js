@@ -1,3 +1,4 @@
+import { getCommercialVehicleIds } from '../production-guard/production-guard.repository.js';
 import { pool } from '../../db/db.js';
 import ngeohash from 'ngeohash';
 import polyline from '@mapbox/polyline';
@@ -206,6 +207,7 @@ async function refreshCachesUltra() {
     try {
         await client.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
         readTx = true;
+        const commercialIds = await getCommercialVehicleIds(client);
         console.log(`⏳ [SYNC] Inizio caricamento cache...`);
         
         let dRes = await client.query(`
@@ -253,6 +255,11 @@ async function refreshCachesUltra() {
                           LEFT JOIN veicolo v ON v.id = c.veicolo_id
                           WHERE v.stato IS DISTINCT FROM 'eliminato' AND c.tipo_corsa = 'condivisa' AND c.stato IN ('prenotabile','in_corso','da_attivare')`)
         ]);
+        dRes.rows = dRes.rows.filter(d => commercialIds.has(Number(d.veicolo_id)));
+        vRes.rows = vRes.rows.filter(v => commercialIds.has(Number(v.id)));
+        cRes.rows = cRes.rows.filter(c => commercialIds.has(Number(c.veicolo_id)));
+        const commercialRideIds = new Set(cRes.rows.map(c => Number(c.id)));
+        tratteRes.rows = tratteRes.rows.filter(t => commercialRideIds.has(Number(t.corsa_id)));
         await client.query('COMMIT');
         readTx = false;
         client.release();

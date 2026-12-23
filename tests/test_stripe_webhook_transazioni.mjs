@@ -14,7 +14,7 @@ const secret = 'whsec_test_isolato_turentu';
 const key = 'sk_test_isolato';
 
 function setup({ failCreate = false, failCommit = false } = {}) {
-  const state = { stato: 'pendente', importo: 10, currency: 'eur', corsa_id: null, created: 0, commits: 0, rollbacks: 0, emitted: 0, captures: 0, queries: [] };
+  const state = { stato: 'pendente', importo: 10, currency: 'eur', corsa_id: null, created: 0, commits: 0, rollbacks: 0, emitted: 0, captures: 0, queries: [], reconciliations: 0 };
   let handler;
   let tail = Promise.resolve();
   const pool = { async connect() {
@@ -28,6 +28,9 @@ function setup({ failCreate = false, failCommit = false } = {}) {
     let released = false;
     return {
       async query(sql, params = []) {
+        // MOCK_AR_V186
+        if (/SELECT ar_group_id FROM public.pending/.test(sql)) return {rowCount:0,rows:[]};
+
         state.queries.push(sql.trim().split(/\s+/).slice(0, 4).join(' '));
         if (sql === 'BEGIN') { snapshot = { stato: state.stato, created: state.created }; return {}; }
         if (sql === 'COMMIT') {
@@ -59,6 +62,11 @@ function setup({ failCreate = false, failCommit = false } = {}) {
     process: { env: { STRIPE_SECRET_KEY: key, STRIPE_WEBHOOK_SECRET: secret } },
     express: { Router: () => ({ post(_path, _middleware, fn) { handler = fn; } }), raw: () => (_req, _res, next) => next() },
     Stripe: StripeMock, pool,
+    async reconcileNccCapture(client,intent) { // NCC_WEBHOOK_TEST_V188D34
+      if(failCreate) throw Error('Riconciliazione simulata fallita');
+      state.reconciliations++;
+      return {status:'anomaly',code:'NCC_CAPTURE_WITHOUT_BOOKING'};
+    },
     pendingService: {
       async getPendingById(id) { return { id, veicolo_id: 2 }; },
       async updatePendingStatus() {}
@@ -93,18 +101,19 @@ test('firma non valida: HTTP 400 e nessuna transazione', async () => {
   assert.equal(h.state.commits, 0);
 });
 
-test('richiedi duplicato simultaneo: una sola corsa, due HTTP 200', async () => {
+test('richiedi duplicato simultaneo: nessuna corsa, due HTTP 200', async () => {
   const h = setup();
   const raw = h.payload('payment_intent.succeeded');
   const [a, b] = await Promise.all([h.send(raw), h.send(raw)]);
   assert.equal(a.statusCode, 200);
   assert.equal(b.statusCode, 200);
-  assert.equal(h.state.created, 1);
-  assert.equal(h.state.stato, 'pagato');
+  assert.equal(h.state.created, 0);
+  assert.equal(h.state.reconciliations, 2);
+  assert.equal(h.state.stato, 'pendente');
   assert.equal(h.state.captures, 0);
 });
 
-test('errore creazione corsa: rollback e HTTP 500', async () => {
+test('errore riconciliazione: rollback e HTTP 500', async () => {
   const h = setup({ failCreate: true });
   const res = await h.send(h.payload('payment_intent.succeeded'));
   assert.equal(res.statusCode, 500);

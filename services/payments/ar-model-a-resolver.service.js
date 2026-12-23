@@ -1,0 +1,31 @@
+import {validateArAuthorization} from './ar-authorization-integrity.service.js';
+import {assertArWalletAuthorization} from './ar-wallet-authorization-guard.service.js';
+import {validateModelAAuthorization} from './model-a-authorization.service.js';
+export async function resolveArModelAAuthorization(client,{bookingId,corsaId,proposedCents}){
+  if(!Number.isSafeInteger(bookingId)||bookingId<=0||!Number.isSafeInteger(corsaId)||corsaId<=0)throw Error('AR_MODEL_A_INVALID_BOOKING');
+  if(!Number.isSafeInteger(proposedCents)||proposedCents<=0)throw Error('MODEL_A_INVALID_AMOUNT');
+  const isolation=await client.query('SHOW transaction_isolation');
+  if(isolation.rows[0]?.transaction_isolation!=='read committed')throw Error('AR_MODEL_A_ISOLATION_UNSUPPORTED');
+  const c=await client.query('SELECT id,tipo_corsa,stato FROM public.corse WHERE id=$1 FOR UPDATE NOWAIT',[corsaId]);
+  if(c.rowCount!==1)throw Error('AR_MODEL_A_RIDE_NOT_FOUND');
+  if(c.rows[0].tipo_corsa!=='condivisa')throw Error('AR_MODEL_A_RIDE_TYPE_MISMATCH');
+  if(!['prenotabile','accettata'].includes(c.rows[0].stato))throw Error('AR_MODEL_A_RIDE_STATE_INVALID');
+  const b=await client.query('SELECT * FROM public.prenotazioni WHERE id=$1 AND corsa_id=$2 FOR UPDATE NOWAIT',[bookingId,corsaId]);
+  if(b.rowCount!==1)throw Error('AR_MODEL_A_BOOKING_NOT_FOUND');
+  const booking=b.rows[0];
+  if(!booking.ar_group_id)throw Error('AR_MODEL_A_GROUP_REQUIRED');
+  const g=await client.query('SELECT * FROM public.ar_gruppi WHERE id=$1 FOR UPDATE NOWAIT',[booking.ar_group_id]);
+  if(g.rowCount!==1)throw Error('AR_GROUP_NOT_FOUND');
+  const group=g.rows[0];
+  const p=await client.query('SELECT * FROM public.ar_pagamenti WHERE ar_group_id=$1 FOR UPDATE NOWAIT',[group.id]);
+  if(p.rowCount!==1)throw Error('AR_UNIFIED_PAYMENT_NOT_FOUND');
+  const payment=p.rows[0];
+  const legacy=await client.query('SELECT id FROM public.pagamenti WHERE prenotazione_id IN (SELECT id FROM public.prenotazioni WHERE ar_group_id=$1) LIMIT 1',[group.id]);
+  if(legacy.rowCount!==0)throw Error('AR_LEGACY_PAYMENT_CONFLICT');
+  const authorization=validateArAuthorization({group,payment,booking});
+  const type=booking.ar_tratta==='andata'?group.andata_tipo:group.ritorno_tipo;
+  if(type!=='condivisa')throw Error('AR_MODEL_A_TYPE_MISMATCH');
+  if(payment.metodo==='wallet')await assertArWalletAuthorization(client,payment);
+  validateModelAAuthorization({...authorization,proposedCents});
+  return {...authorization,bookingId,corsaId,groupId:group.id,paymentId:payment.id,proposedCents};
+}

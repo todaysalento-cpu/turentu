@@ -1,3 +1,4 @@
+import { lockCommercialVehicle } from '../../production-guard/production-guard.repository.js';
 import { sameStops } from './territorio.js';
 // P0-C3: percorso multi-missione sperimentale, flag OFF per default.
 import { verificaTurnoVeicolo } from './popbus-vehicle-availability.js';
@@ -173,6 +174,8 @@ async function convertiAttivazioneInterna(client, offertaId, autistaId, sceltaCo
     throw new Error('Fermata POPBUS provvisoria scaduta');
   }
 
+  const commercialCheck = await lockCommercialVehicle(client, a.veicolo_id);
+  if (!commercialCheck.allowed) throw Object.assign(new Error('Veicolo non autorizzato commercialmente'), {status:409,code:'COMMERCIAL_BOOKING_DENIED'});
   const plan = a.piano;
   const isPhysicalV2 = plan?.schemaVersion === 2 && plan?.tipoItinerario === 'FERMATE_FISICHE';
   const isMultiPixel = isPhysicalV2 || (Array.isArray(plan?.missioni) && plan.missioni.length > 1);

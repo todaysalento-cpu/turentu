@@ -1,3 +1,8 @@
+
+import {
+  cleanupExpiredWallet
+} from './services/payments/wallet-expiry.service.js';
+
 import Stripe from 'stripe';
 import { startTerritorio } from './services/popbus/v2/territorio.js';
 import { startAccountRemovals } from './services/auth/account-removals.service.js';
@@ -204,7 +209,63 @@ const startServer = async () => {
     await loadCachesUltra(); 
     console.log('✅ [INIT] Cache Ultra caricata.');
     
-    pendingService.cleanupExpired().catch(e => console.error('⚠️ [CLEANUP] Errore:', e.message));
+
+
+    // PRODUCTION_WALLET_SCHEDULER_V3
+
+    // Cleanup legacy: esecuzione all'avvio.
+    // Nessuna nuova periodicita Stripe.
+
+    void pendingService.cleanupExpired().catch(error=>{
+      console.error(
+        '[LEGACY PENDING CLEANUP ERROR]',
+        error.code ?? error.message
+      );
+    });
+
+    // Wallet: scheduler indipendente.
+
+    const walletExpiryIntervalMs = 60000;
+
+    let walletExpiryRunning = false;
+
+    const runWalletExpiry = async () => {
+
+      if(walletExpiryRunning){
+        return;
+      }
+
+      walletExpiryRunning = true;
+
+      try{
+
+        await cleanupExpiredWallet(pool);
+
+      }catch(error){
+
+        console.error(
+          '[WALLET EXPIRY ERROR]',
+          error.code ?? error.message
+        );
+
+      }finally{
+
+        walletExpiryRunning = false;
+      }
+    };
+
+    void runWalletExpiry();
+
+    const walletExpiryTimer = setInterval(
+      ()=>void runWalletExpiry(),
+      walletExpiryIntervalMs
+    );
+
+    walletExpiryTimer.unref();
+
+    console.log(
+      '[WALLET EXPIRY] Scheduler indipendente: 60 secondi'
+    );
 
     const { avviaScadenzaGeometrieGoogle } = await import('./services/pixel/pixel-google-provisional.service.js');
     await avviaScadenzaGeometrieGoogle();

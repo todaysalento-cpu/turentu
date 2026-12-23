@@ -1,3 +1,4 @@
+import { lockCommercialVehicle } from '../production-guard/production-guard.repository.js';
 
 // Turentu — assegnazioni conducenti, indipendente da PIXEL e POPBUS.
 // Richiede un client pg con transazione BEGIN già aperta dal chiamante.
@@ -22,6 +23,8 @@ function intervallo(inizio, fine) {
 }
 
 async function verificaVeicolo(client, operatoreId, veicoloId) {
+  const commercial = await lockCommercialVehicle(client, veicoloId);
+  if (!commercial.allowed) throw Object.assign(new Error('Veicolo non autorizzato commercialmente'), {status:409,code:'COMMERCIAL_DRIVER_ASSIGNMENT_DENIED'});
   const { rows } = await client.query(
     'SELECT id FROM veicolo WHERE id=$1 AND driver_id=$2 FOR SHARE',
     [veicoloId, operatoreId]

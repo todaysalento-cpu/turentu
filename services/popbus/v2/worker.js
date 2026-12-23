@@ -1,3 +1,4 @@
+import { getCommercialVehicleIds, lockCommercialVehicle } from '../../production-guard/production-guard.repository.js';
 import { prezziPopbusPerRiempimento } from '../../../utils/maggiorazione-riempimento.js';
 
 import { verificaPagamento } from './acceptance.js';
@@ -820,7 +821,8 @@ async function diagnosticaFattibilitaPixelReadOnly() {
       WHERE id = ANY($1::bigint[]) AND attivo = TRUE`, [nodeIds]);
     const prepared = preparaInputFattibilitaPixel(formazioni, requests, nodes);
     const nodeMap = new Map(nodes.map(n => [Number(n.id), n]));
-    const { rows: vehicles } = await client.query(`
+    const commercialIds = await getCommercialVehicleIds(client);
+    const { rows: allVehicles } = await client.query(`
       SELECT v.id, v.driver_id, v.posti_totali, v.maggiorazione_riempimento_percentuale, t.euro_km,
              dv.start, dv.fine, dv.manual, dv.giorni_esclusi, dv.inattivita,
              ST_Y(COALESCE(dv.coord,v.coord)::geometry) AS lat,
@@ -834,6 +836,7 @@ async function diagnosticaFattibilitaPixelReadOnly() {
       WHERE v.stato IS DISTINCT FROM 'eliminato' AND v.driver_id IS NOT NULL AND v.posti_totali>0
         AND COALESCE(dv.coord,v.coord) IS NOT NULL
       ORDER BY t.euro_km,v.id`);
+    const vehicles = allVehicles.filter(v => commercialIds.has(Number(v.id)));
     const feasible = [];
     const scarti = {};
     const skip = reason => { scarti[reason] = (scarti[reason] || 0) + 1; };
@@ -1274,7 +1277,8 @@ export async function processaProposteDinamicheV2() {
     // CARICAMENTO VEICOLI
     // =====================================================
 
-    const { rows: vehicles } = await client.query(`
+    const commercialIds = await getCommercialVehicleIds(client);
+    const { rows: allVehicles } = await client.query(`
       SELECT
         v.id,
         v.driver_id,
@@ -1307,6 +1311,7 @@ export async function processaProposteDinamicheV2() {
         AND COALESCE(dv.coord,v.coord) IS NOT NULL
       ORDER BY t.euro_km,v.id
     `);
+    const vehicles = allVehicles.filter(v => commercialIds.has(Number(v.id)));
 
     log(
       'RISORSE',
@@ -2029,6 +2034,12 @@ export async function processaProposteDinamicheV2() {
 
        // Rivalidazione economica sulla richiesta bloccata e sulla tariffa corrente.
        // Non attiva catene; il ritorno alla base resta obbligatorio.
+       const commercialCheck = await lockCommercialVehicle(client, c.vehicle.id);
+       if (!commercialCheck.allowed) {
+         stats.scartiRivalidazione++;
+         log('COMMERCIAL GUARD', { vehicleId: c.vehicle.id, reason: commercialCheck.reason });
+         continue;
+       }
        const { rows: currentRates } = await client.query(`
          SELECT v.posti_totali, v.maggiorazione_riempimento_percentuale,
            (SELECT MIN(t.euro_km) FROM tariffe t

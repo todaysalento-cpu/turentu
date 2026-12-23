@@ -1,8 +1,11 @@
+// PRODUCTION_WALLET_V1
+import {runTransactionWithRetry}
+  from '../services/payments/transaction-retry.service.js';
+import { reconcileNccCapture } from '../services/payments/ncc-reconciliation.service.js';
+import { reconcileWalletRecharge } from '../services/payments/wallet-reconciliation.service.js';
 import express from 'express';
 import Stripe from 'stripe';
 import { pool } from '../db/db.js';
-import * as pendingService from '../services/pending/pending.service.js';
-import { createCorsaFromPending } from '../services/corsa/corsa.service.js';
 import { getIO } from '../socket.js';
 
 if (!process.env.STRIPE_SECRET_KEY) {
@@ -43,6 +46,43 @@ router.post(
       return res.status(400).send(`Webhook Error: ${err.message}`);
     }
 
+    // Le ricariche Wallet hanno una transazione autonoma.
+    // Nessuna chiamata Stripe dentro il retry.
+    if(event.type==='payment_intent.succeeded' &&
+       event.data.object.metadata?.tipo==='RICARICA_WALLET'){
+
+      try {
+
+        const intent=event.data.object;
+
+        const result=await runTransactionWithRetry(
+          pool,
+          client=>reconcileWalletRecharge(client,intent)
+        );
+
+        console.log(
+          '[STRIPE WALLET]',
+          intent.id,
+          result.status
+        );
+
+        return res.json({received:true});
+
+      } catch(error){
+
+        console.error(
+          '[STRIPE WALLET RETRY]',
+          error.code || error.message
+        );
+
+        return res.status(500).json({
+          error:'Wallet reconciliation error'
+        });
+
+      }
+
+    }
+
     let client;
     const notifiche = [];
     try {
@@ -66,6 +106,7 @@ router.post(
 
       switch (event.type) {
         case 'payment_intent.amount_capturable_updated': {
+          if (tipo === 'RICARICA_WALLET') break; // WALLET_EVENT_ISOLATION_V188C3
           await aggiornaStato(
             intent.id,
             'autorizzazione',
@@ -76,6 +117,7 @@ router.post(
         }
 
         case 'payment_intent.succeeded': {
+          if (tipo === 'RICARICA_WALLET') break;
           await handlePaymentSuccess({
             intent,
             tipo,
@@ -90,6 +132,7 @@ router.post(
         }
 
         case 'payment_intent.payment_failed': {
+          if (tipo === 'RICARICA_WALLET') break; // WALLET_EVENT_ISOLATION_V188C3
           await handlePaymentFailed({
             intent,
             roomId,
@@ -101,6 +144,7 @@ router.post(
         }
 
         case 'payment_intent.canceled': {
+          if (tipo === 'RICARICA_WALLET') break; // WALLET_EVENT_ISOLATION_V188C3
           await handlePaymentFailed({
             intent,
             roomId,
@@ -284,93 +328,11 @@ async function aggiornaStato(stripeIntentId, stato, client, intent = null) {
 // PAGAMENTO COMPLETATO
 // =====================================================
 
-async function handlePaymentSuccess({
-  intent,
-  tipo,
-  pendingId,
-  corsaId,
-  clienteId,
-  roomId,
-  client,
-  notifiche,
-}) {
-  // A/R vincolata: il webhook non puo' confermare una singola tratta,
-  // creare corse o riconciliare incassi senza il coordinatore A/R.
-  // Il 500 mantiene visibile l'anomalia e consente il retry Stripe.
-  const arLeg = await client.query(`
-    SELECT ar_group_id FROM public.pending
-    WHERE payment_intent_id = $1 AND ar_vincolata = TRUE
-    UNION ALL
-    SELECT ar_group_id FROM public.richieste_pop_bus
-    WHERE payment_intent_id = $1 AND ar_vincolata = TRUE
-    LIMIT 1
-  `, [intent.id]);
-  if (arLeg.rowCount > 0) {
-    const error = new Error(`Incasso A/R non gestibile dal webhook singolo: gruppo ${arLeg.rows[0].ar_group_id}`);
-    error.code = 'AR_WEBHOOK_CAPTURE_NOT_READY';
-    throw error;
-  }
-
-  const aggiornato = await aggiornaStato(intent.id, 'pagato', client, intent);
-  if (!aggiornato) return;
-
-  // Prenotazione gia' esistente.
-  if (tipo === 'prenota' && corsaId) {
-    notifiche.push({ room: `prenotazione_cliente_${roomId}`, payload: { status: 'pagato', paymentIntentId: intent.id, corsaId } });
-    return;
-  }
-
-  // Richiesta che deve generare una corsa dal pending.
-  if (tipo === 'richiedi' && pendingId) {
-    const pending = await pendingService.getPendingById(
-      pendingId,
-      client
-    );
-
-    if (!pending) {
-      throw new Error(`Pending ${pendingId} non trovato`);
-    }
-
-    const veicoloRes = await client.query(
-      `SELECT *
-       FROM public.veicolo
-       WHERE id = $1`,
-      [pending.veicolo_id]
-    );
-
-    const veicolo = veicoloRes.rows[0];
-
-    if (!veicolo) {
-      throw new Error('Veicolo non trovato');
-    }
-
-    const { corsa, prenotazione } =
-      await createCorsaFromPending(
-        pending,
-        veicolo,
-        client
-      );
-
-    console.log(
-      '[STRIPE WEBHOOK] Corsa creata da pending:',
-      corsa.id,
-      'Prenotazione:',
-      prenotazione?.id
-    );
-
-    await pendingService.updatePendingStatus(
-      pendingId,
-      'processed',
-      client
-    );
-
-    notifiche.push({ room: `prenotazione_cliente_${roomId}`, payload: { status: 'pagato', paymentIntentId: intent.id, pendingId } });
-    return;
-  }
-
-  // Nessuna cattura a cascata nel webhook.
-  // La cattura NCC avviene esclusivamente alla chiusura in corse.service.js.
-  void clienteId;
+async function handlePaymentSuccess({ intent, client }) {
+  // SECURE_NCC_WEBHOOK_V188D33
+  const result = await reconcileNccCapture(client, intent);
+  console.log('[STRIPE NCC]', intent.id, result.status, result.code || '');
+  return result;
 }
 
 // =====================================================

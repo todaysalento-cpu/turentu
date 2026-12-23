@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {resolveArModelAAuthorization as resolve} from '../services/payments/ar-model-a-resolver.service.js';
+let passed=0;
+const pass=name=>console.log('PASS '+(++passed)+' - '+name);
+const fixture=()=>({isolation:'read committed',ride:{id:20,tipo_corsa:'condivisa',stato:'prenotabile'},input:{bookingId:10,corsaId:20,proposedCents:4000},booking:{id:10,corsa_id:20,cliente_id:1,ar_group_id:'g1',ar_tratta:'andata'},group:{id:'g1',cliente_id:'1',stato:'confermato',andata_tipo:'condivisa',ritorno_tipo:'condivisa',prezzo_andata_cents:6000,prezzo_ritorno_cents:5000},payment:{id:'p1',ar_group_id:'g1',cliente_id:1,metodo:'wallet',stato:'autorizzato',currency:'eur',importo_autorizzabile_cents:'11000',importo_autorizzato_cents:'11000',importo_catturato_cents:'0',wallet_reservation_id:'r1'},user:{id:1,eliminato_il:null},reservation:{id:'r1',utente_id:1,servizio:'viaggi_ar',riferimento_id:'g1',stato:'riservata',importo_cents:'11000'},balance:{balance_cents:'50000',reserved_cents:'11000'},legacy:false,lock:null});
+const run=async(change=()=>{})=>{const d=fixture();change(d);const row=x=>({rowCount:x?1:0,rows:x?[x]:[]});const client={query:async(sql,params)=>{const locked=(key,value,expected)=>{assert.ok(sql.includes('FOR UPDATE NOWAIT'));assert.deepEqual(params,expected);if(d.lock===key)throw Object.assign(Error('LOCK_CONFLICT'),{code:'55P03'});return row(value)};if(sql==='SHOW transaction_isolation')return row({transaction_isolation:d.isolation});if(sql.includes('FROM public.corse'))return locked('ride',d.ride,[20]);if(sql.includes('SELECT * FROM public.prenotazioni'))return locked('booking',d.booking,[10,20]);if(sql.includes('SELECT * FROM public.ar_gruppi'))return locked('group',d.group,['g1']);if(sql.includes('SELECT * FROM public.ar_pagamenti'))return locked('payment',d.payment,['g1']);if(sql.includes('FROM public.pagamenti'))return row(d.legacy?{id:99}:null);if(sql.includes('FROM public.utente'))return locked('user',d.user,[1]);if(sql.includes('SELECT * FROM public.wallet_riserve'))return locked('reservation',d.reservation,['r1']);if(sql.includes('ar_assert_wallet_consistency'))return row({});if(sql.includes('balance_cents'))return row(d.balance);throw Error('UNEXPECTED_QUERY')}};return resolve(client,d.input)};
+const reject=async(name,change,error)=>{await assert.rejects(()=>run(change),e=>e.message===error||e.code===error);pass(name)};
+const accept=async(name,change,amount)=>{const r=await run(change);assert.equal(r.authorizedCents,amount);pass(name);return r};
+const stripe=d=>{d.payment.metodo='stripe';d.payment.wallet_reservation_id=null;d.payment.stripe_payment_intent='pi_test_valid';d.payment.capture_before=new Date(Date.now()+3600000)};
+await accept('Corsa condivisa prenotabile',()=>{},6000);
+await accept('Corsa condivisa accettata',d=>d.ride.stato='accettata',6000);
+await reject('Corsa inesistente',d=>d.ride=null,'AR_MODEL_A_RIDE_NOT_FOUND');
+for(const type of ['privata','riempimento',null])await reject('Tipologia operativa '+type,d=>d.ride.tipo_corsa=type,'AR_MODEL_A_RIDE_TYPE_MISMATCH');
+for(const state of ['in_corso','completata','annullata','da_attivare',null])await reject('Stato operativo '+state,d=>d.ride.stato=state,'AR_MODEL_A_RIDE_STATE_INVALID');
+for(const isolation of ['repeatable read','serializable',null])await reject('Isolamento '+isolation,d=>d.isolation=isolation,'AR_MODEL_A_ISOLATION_UNSUPPORTED');
+await reject('Conflitto lock corsa',d=>d.lock='ride','55P03');
+assert.equal(passed,15);
+console.log('RISULTATO '+passed+'/15 PASS');

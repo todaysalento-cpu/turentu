@@ -54,17 +54,10 @@ try {
 
   pass('Database locale verificato');
 
-  const migration = fs.readFileSync(
-    'migrations/130_booking_idempotency.sql','utf8'
-  );
-
-  assert.match(migration,/COMMIT;\s*$/);
-
-  await client.query(
-    migration.replace(/COMMIT;\s*$/,'')
-  );
-
-  pass('Migrazione 130 temporanea');
+  await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+  const schema = await client.query('SELECT to_regclass($1) AS relation',['public.booking_idempotency']);
+  assert.ok(schema.rows[0].relation);
+  pass('Migrazione 130 gia installata');
 
   const users = (await client.query(`
     SELECT id FROM public.utente

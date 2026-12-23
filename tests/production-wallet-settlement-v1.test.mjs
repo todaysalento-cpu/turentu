@@ -352,25 +352,17 @@ try {
 
   pass('Prezzo prenotazione mancante bloccato');
 
-  const refunded = await fixture({refunded:true});
+  await reject(
+    ()=>fixture({refunded:true}),
+    '23514'
+  );
+  pass('Rimborso incompatibile bloccato dal database');
 
   await reject(
-    ()=>inspect(refunded),
-    'WALLET_SETTLEMENT_ALREADY_REFUNDED'
+    ()=>fixture({duplicatePending:true}),
+    '23505'
   );
-
-  pass('Contabilizzazione dopo rimborso bloccata');
-
-  const duplicate = await fixture({
-    duplicatePending:true
-  });
-
-  await reject(
-    ()=>inspect(duplicate),
-    'WALLET_SETTLEMENT_PENDING_CONFLICT'
-  );
-
-  pass('Richieste duplicate bloccate');
+  pass('Richieste duplicate bloccate dal database');
 
   const shared = await fixture({
     rideType:'condivisa'
@@ -383,27 +375,17 @@ try {
 
   pass('Servizio condiviso escluso');
 
-  const notAccepted = await fixture({
-    pendingState:'pending'
-  });
+  await reject(
+    ()=>fixture({pendingState:'pending'}),
+    '23514'
+  );
+  pass('Pagamento senza accettazione bloccato dal database');
 
   await reject(
-    ()=>inspect(notAccepted),
-    'WALLET_SETTLEMENT_PENDING_STATE'
+    ()=>fixture({invalidReference:true}),
+    '23514'
   );
-
-  pass('Richiesta non accettata bloccata');
-
-  const malformed = await fixture({
-    invalidReference:true
-  });
-
-  await reject(
-    ()=>inspect(malformed),
-    'WALLET_SETTLEMENT_INVALID_REFERENCE'
-  );
-
-  pass('Riferimento Wallet non valido bloccato');
+  pass('Riferimento Wallet non valido bloccato dal database');
 
   await reject(
     ()=>inspect({

@@ -84,6 +84,22 @@ corseRouter.post('/:id/start', async (req, res) => {
     res.json({ success: true, corsa });
   } catch (err) {
     console.error("❌ Errore in POST /api/corse/:id/start:", err);
+    // CORSA_API_RECONCILIATION_V1
+    if (
+      err.code === 'TRANSACTION_COMMIT_REQUIRES_RECONCILIATION' ||
+      err.code === 'TURENTU_COMMIT_REJECTED'
+    ) {
+      res.set('Cache-Control', 'no-store');
+
+      return res.status(503).json({
+        success: false,
+        code: 'CORSA_RECONCILIATION_REQUIRED',
+        error: 'Esito operazione da verificare',
+        retryable: false,
+        reconciliationRequired: true
+      });
+    }
+
     const status = [400, 401, 403, 404, 409].includes(Number(err.status))
       ? Number(err.status) : 500;
     res.status(status).json({ error: status === 500 ? 'Errore interno' : err.message });
@@ -108,6 +124,22 @@ corseRouter.post('/:id/end', async (req, res) => {
     res.json({ success: true, corsa });
   } catch (err) {
     console.error("❌ Errore in POST /api/corse/:id/end:", err);
+    // CORSA_API_RECONCILIATION_V1
+    if (
+      err.code === 'TRANSACTION_COMMIT_REQUIRES_RECONCILIATION' ||
+      err.code === 'TURENTU_COMMIT_REJECTED'
+    ) {
+      res.set('Cache-Control', 'no-store');
+
+      return res.status(503).json({
+        success: false,
+        code: 'CORSA_RECONCILIATION_REQUIRED',
+        error: 'Esito operazione da verificare',
+        retryable: false,
+        reconciliationRequired: true
+      });
+    }
+
     const status = [400, 401, 403, 404, 409].includes(Number(err.status))
       ? Number(err.status) : 500;
     res.status(status).json({ error: status === 500 ? 'Errore interno' : err.message });

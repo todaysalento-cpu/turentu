@@ -118,9 +118,15 @@ export async function toggleCorsa(corsa_id, action, utenteId) {
     throw err;
   }
 
+  // CORSA_TRANSACTION_SAFETY_V1
   const client = await pool.connect();
+
+  let discardClient = false;
+  let commitStarted = false;
+  let committed = false;
+
   try {
-    await client.query('BEGIN');
+    await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
     const newStato = action === 'start' ? 'in_corso' : 'completata';
     const statiConsentiti = action === 'start' ? ['prenotabile', 'accettata'] : ['in_corso'];
 
@@ -699,7 +705,24 @@ export async function toggleCorsa(corsa_id, action, utenteId) {
       }
     }
 
-    await client.query('COMMIT');
+    commitStarted = true;
+
+    const commitResult = await client.query('COMMIT');
+
+    if (commitResult.command !== 'COMMIT') {
+      discardClient = true;
+
+      throw Object.assign(
+        new Error('TRANSACTION_NOT_COMMITTED'),
+        {
+          code: 'TURENTU_COMMIT_REJECTED',
+          status: 503
+        }
+      );
+    }
+
+    committed = true;
+
     const result = { ...corsa, stato: newStato };
     try {
       await removeCorsa(corsa_id);
@@ -708,9 +731,45 @@ export async function toggleCorsa(corsa_id, action, utenteId) {
     }
     return result;
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
+
+    if (!committed) {
+      try {
+        await client.query('ROLLBACK');
+      } catch (rollbackError) {
+        discardClient = true;
+
+        console.error(
+          '[CORSA ROLLBACK FAILED]',
+          corsa_id,
+          rollbackError.code
+        );
+      }
+    }
+
+    if (commitStarted && !committed) {
+      discardClient = true;
+
+      console.error(
+        '[CORSA COMMIT REQUIRES RECONCILIATION]',
+        corsa_id,
+        err.code
+      );
+
+      throw Object.assign(
+        new Error(
+          'TRANSACTION_COMMIT_REQUIRES_RECONCILIATION'
+        ),
+        {
+          code: 'TRANSACTION_COMMIT_REQUIRES_RECONCILIATION',
+          status: 503,
+          cause: err
+        }
+      );
+    }
+
     throw err;
+
   } finally {
-    client.release();
+    client.release(discardClient);
   }
 }

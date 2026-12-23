@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {assertCommercialBooking} from '../services/production-guard/booking-guard.service.js';
-const valid={operator_type:'autista',operator_deleted_at:null,operator_mode:'singolo',operator_environment:'produzione',vehicle_environment:'produzione',commercial_enabled:true,vehicle_status:'attivo',verification_status:'verificato',license_number:'TEST-LICENSE',license_city:'Lecce'};
-const db=(ids,calls=[])=>({query:async(sql,[id])=>{calls.push(id);assert.ok(sql.includes('FOR UPDATE OF v, u'));return {rows:ids.includes(id)?[{...valid,vehicle_id:id}]:[]}}});
+const valid={documents_approved:true,operator_type:'autista',operator_deleted_at:null,operator_mode:'singolo',operator_environment:'produzione',vehicle_environment:'produzione',commercial_enabled:true,vehicle_status:'attivo',verification_status:'verificato',license_number:'TEST-LICENSE',license_city:'Lecce'};
+const db=(ids,calls=[])=>({query:async(sql,[id])=>{if(sql.includes('FOR UPDATE OF v, u')) calls.push(id); else assert.ok(sql.includes('documents_approved'));return {rows:ids.includes(id)?[{...valid,vehicle_id:id}]:[]}}});
 const q=id=>({id:'priv_'+id,veicolo_id:id});
 const pool=ids=>({id:'virtual_pop_test',is_pool:true,veicoli_pool_ids:ids});
 test('Privata autorizzata',async()=>assert.deepEqual(await assertCommercialBooking(db([1]),[q(1)]),[[1]]));

@@ -1,5 +1,8 @@
 import express from 'express';
 import { pool } from '../db/db.js';
+import { runTransactionWithRetry } from '../services/payments/transaction-retry.service.js';
+import { revokeVehicle } from '../services/production-guard/vehicle-commercial-management.service.js';
+import { refreshVehicleCommercialCache } from '../utils/vehicle-commercial-cache.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { processAccountRemovals } from '../services/auth/account-removals.service.js';
 import fs from 'fs';
@@ -73,16 +76,16 @@ veicoloRouter.get('/marche-modelli', (req, res) => {
 veicoloRouter.get('/', async (req, res) => {
     try {
         const query = `
-            SELECT v.*, 
+            SELECT v.*,
                    ST_Y(v.coord::geometry) as lat,
                    ST_X(v.coord::geometry) as lon,
-                   json_agg(json_build_object('tipo', d.tipo, 'url', d.url, 'stato', d.stato)) 
+                   json_agg(json_build_object('tipo', d.tipo, 'url', d.url, 'stato', d.stato))
                    FILTER (WHERE d.tipo IS NOT NULL) as documenti_array
             FROM veicolo v
             LEFT JOIN documenti_autista d ON v.id = d.veicolo_id
             WHERE v.driver_id = $1 AND v.stato IS DISTINCT FROM 'eliminato'
             GROUP BY v.id`;
-        
+
         const { rows } = await pool.query(query, [req.user.id]);
 
         const veicoliNormalizzati = rows.map(v => {
@@ -95,11 +98,11 @@ veicoloRouter.get('/', async (req, res) => {
                 });
             }
             delete v.documenti_array;
-            return { 
-                ...v, 
+            return {
+                ...v,
                 lat: v.lat != null ? Number(v.lat) : null,
                 lon: v.lon != null ? Number(v.lon) : null,
-                documenti: docs 
+                documenti: docs
             };
         });
 
@@ -118,19 +121,19 @@ veicoloRouter.post('/', async (req, res) => {
             INSERT INTO veicolo (driver_id, marca, modello, posti_totali, raggio_km, targa, servizi, tipo, anno, coord, localita, image_url, numero_licenza_ncc, comune_licenza)
             VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, ST_SetSRID(ST_MakePoint($10,$11),4326), $12, $13, $14, $15)
             RETURNING *, ST_Y(coord::geometry) as lat, ST_X(coord::geometry) as lon`;
-        
+
         const { rows } = await pool.query(query, [
-            req.user.id, d.marca, d.modello, d.posti_totali, d.raggio_km, d.targa, 
-            JSON.stringify(d.servizi), d.tipo, d.anno, d.lon, d.lat, 
+            req.user.id, d.marca, d.modello, d.posti_totali, d.raggio_km, d.targa,
+            JSON.stringify(d.servizi), d.tipo, d.anno, d.lon, d.lat,
             d.localita, d.image_url, d.doc_licenza, d.doc_comune
         ]);
 
         const newVehicle = rows[0];
-        res.status(201).json({ 
-            ...newVehicle, 
+        res.status(201).json({
+            ...newVehicle,
             lat: newVehicle.lat != null ? Number(newVehicle.lat) : null,
             lon: newVehicle.lon != null ? Number(newVehicle.lon) : null,
-            documenti: { libretto: null, assicurazione: null, licenza_ncc: null } 
+            documenti: { libretto: null, assicurazione: null, licenza_ncc: null }
         });
     } catch (err) {
         res.status(400).json({ error: err.message });
@@ -142,7 +145,7 @@ veicoloRouter.put('/:id', async (req, res) => {
     try {
         validateCapacity(req.body);
         const d = normalizeInput(req.body);
-        
+
         console.log("🛠️ [Backend UPDATE] Dati normalizzati ricevuti:", { lat: d.lat, lon: d.lon, localita: d.localita });
 
         const hasCoordinates = d.lat != null && d.lon != null;
@@ -151,49 +154,75 @@ veicoloRouter.put('/:id', async (req, res) => {
 
         if (hasCoordinates) {
             query = `
-                UPDATE veicolo 
-                SET marca=$1, modello=$2, posti_totali=$3, raggio_km=$4, targa=$5, 
-                    servizi=$6::jsonb, tipo=$7, anno=$8, 
-                    coord=ST_SetSRID(ST_MakePoint($9, $10), 4326), 
+                UPDATE veicolo
+                SET marca=$1, modello=$2, posti_totali=$3, raggio_km=$4, targa=$5,
+                    servizi=$6::jsonb, tipo=$7, anno=$8,
+                    coord=ST_SetSRID(ST_MakePoint($9, $10), 4326),
                     localita=$11, image_url=$12, numero_licenza_ncc=$13, comune_licenza=$14
                 WHERE id=$15 AND driver_id=$16 AND stato IS DISTINCT FROM 'eliminato'
                 RETURNING *, ST_Y(coord::geometry) as lat, ST_X(coord::geometry) as lon`;
-            
+
             queryParams = [
-                d.marca, d.modello, d.posti_totali, d.raggio_km, d.targa, 
-                JSON.stringify(d.servizi), d.tipo, d.anno, 
-                d.lon, d.lat, d.localita, d.image_url, 
+                d.marca, d.modello, d.posti_totali, d.raggio_km, d.targa,
+                JSON.stringify(d.servizi), d.tipo, d.anno,
+                d.lon, d.lat, d.localita, d.image_url,
                 d.doc_licenza, d.doc_comune, req.params.id, req.user.id
             ];
         } else {
             // Se non ci sono nuove coordinate nel payload, manteniamo coord e localita esistenti se non specificate
             query = `
-                UPDATE veicolo 
-                SET marca=$1, modello=$2, posti_totali=$3, raggio_km=$4, targa=$5, 
-                    servizi=$6::jsonb, tipo=$7, anno=$8, 
+                UPDATE veicolo
+                SET marca=$1, modello=$2, posti_totali=$3, raggio_km=$4, targa=$5,
+                    servizi=$6::jsonb, tipo=$7, anno=$8,
                     localita=COALESCE($9, localita), image_url=$10, numero_licenza_ncc=$11, comune_licenza=$12
                 WHERE id=$13 AND driver_id=$14 AND stato IS DISTINCT FROM 'eliminato'
                 RETURNING *, ST_Y(coord::geometry) as lat, ST_X(coord::geometry) as lon`;
-            
+
             queryParams = [
-                d.marca, d.modello, d.posti_totali, d.raggio_km, d.targa, 
-                JSON.stringify(d.servizi), d.tipo, d.anno, 
-                d.localita, d.image_url, d.doc_licenza, d.doc_comune, 
+                d.marca, d.modello, d.posti_totali, d.raggio_km, d.targa,
+                JSON.stringify(d.servizi), d.tipo, d.anno,
+                d.localita, d.image_url, d.doc_licenza, d.doc_comune,
                 req.params.id, req.user.id
             ];
         }
-        
-        const { rows, rowCount } = await pool.query(query, queryParams);
+
+        const { rows, rowCount, changed, documenti } = await runTransactionWithRetry(pool, async db => {
+            const previous = await db.query(
+                "SELECT * FROM veicolo WHERE id=$1 AND driver_id=$2 AND stato IS DISTINCT FROM 'eliminato' FOR UPDATE",
+                [req.params.id,req.user.id]);
+            if (!previous.rowCount) return {rows:[],rowCount:0,changed:false};
+            const updated = await db.query(query, queryParams);
+            const before=previous.rows[0], after=updated.rows[0];
+            // Documents refer to the physical vehicle and licence. Any change
+            // to identifying data requires a new review, not just resubmission.
+            const changed=['targa','marca','modello','tipo','anno','posti_totali',
+                'numero_licenza_ncc','comune_licenza'].some(k=>before[k]!==after[k]);
+            if(changed){
+                await db.query(`UPDATE public.documenti_autista SET stato='pending',note_admin=NULL
+                    WHERE veicolo_id=$1 AND autista_id=$2 AND tipo IN ('licenza_ncc','assicurazione','libretto')`,
+                    [req.params.id,req.user.id]);
+                await revokeVehicle(db,req.params.id);
+                after.abilitato_commercialmente=false;
+                after.stato_verifica=null;
+            }
+            const documenti={libretto:null,assicurazione:null,licenza_ncc:null};
+            const {rows:docs}=await db.query(`SELECT tipo,url,stato FROM public.documenti_autista
+                WHERE veicolo_id=$1 AND autista_id=$2 AND tipo IN ('licenza_ncc','assicurazione','libretto')`,
+                [req.params.id,req.user.id]);
+            for(const doc of docs) documenti[doc.tipo]={url:doc.url,stato:doc.stato};
+            return {...updated,changed,documenti};
+        });
 
         if (!rowCount) return res.status(404).json({ error: "Veicolo non trovato" });
-        
-        const updatedVehicle = rows[0];
 
-        res.json({ 
-            ...updatedVehicle, 
+        const updatedVehicle = rows[0];
+        if(changed) await refreshVehicleCommercialCache(Number(updatedVehicle.id));
+
+        res.json({
+            ...updatedVehicle,
             lat: updatedVehicle.lat != null ? Number(updatedVehicle.lat) : null,
             lon: updatedVehicle.lon != null ? Number(updatedVehicle.lon) : null,
-            documenti: req.body.documenti || { libretto: null, assicurazione: null, licenza_ncc: null } 
+            documenti
         });
     } catch (err) {
         console.error("❌ [Backend UPDATE Error]:", err.message);
@@ -262,7 +291,7 @@ veicoloRouter.delete('/:id', async (req, res) => {
             ON CONFLICT (utente_id, tipo, risorsa_id) DO NOTHING
         `, [id, req.user.id]);
         if (history.presente) {
-            await db.query("UPDATE veicolo SET stato = 'eliminato' WHERE id = $1 AND driver_id = $2", [id, req.user.id]);
+            await db.query("UPDATE veicolo SET stato = 'eliminato', abilitato_commercialmente=false WHERE id = $1 AND driver_id = $2", [id, req.user.id]);
             await db.query('COMMIT');
             void processAccountRemovals().catch(error => console.error('Pulizia cache veicolo:', error.code || error.name));
             return res.json({ eliminato: true, archiviato: true });

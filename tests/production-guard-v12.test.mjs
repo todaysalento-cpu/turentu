@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkVehicleCommercialEligibility as check, getCommercialVehicleIds as list } from '../services/production-guard/production-guard.repository.js';
-const valid={vehicle_id:1,operator_type:'autista',operator_deleted_at:null,operator_mode:'flotta',operator_environment:'produzione',vehicle_environment:'produzione',commercial_enabled:true,vehicle_status:'attivo',verification_status:'verificato',license_number:'TEST-001',license_city:'Lecce'};
+const valid={documents_approved:true,vehicle_id:1,operator_type:'autista',operator_deleted_at:null,operator_mode:'flotta',operator_environment:'produzione',vehicle_environment:'produzione',commercial_enabled:true,vehicle_status:'attivo',verification_status:'verificato',license_number:'TEST-001',license_city:'Lecce'};
 const db=rows=>({query:async()=>({rows})});
 test('Veicolo autorizzato',async()=>assert.equal((await check(db([valid]),1)).allowed,true));
 test('Veicolo inesistente',async()=>assert.equal((await check(db([]),1)).allowed,false));

@@ -69,7 +69,7 @@ export async function anonymizeAccount(db, id) {
       origine_address = NULL, destinazione_address = NULL, origine_richiesta = NULL WHERE cliente_id = $1`,
     `UPDATE veicolo SET targa = NULL, numero_licenza_ncc = NULL,
       comune_licenza = NULL, image_url = NULL, coord = NULL, localita = NULL,
-      stato = 'eliminato', stato_verifica = NULL WHERE driver_id = $1`,
+      stato = 'eliminato', stato_verifica = NULL, abilitato_commercialmente=false WHERE driver_id = $1`,
   ];
   for (const statement of updates) await db.query(statement, [id]);
   await db.query(`

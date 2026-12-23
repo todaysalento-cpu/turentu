@@ -9,5 +9,6 @@ export function evaluateCommercialEligibility(v) {
   if (v.vehicle_status !== 'attivo') return { allowed: false, reason: 'VEHICLE_NOT_ACTIVE' };
   if (v.verification_status !== 'verificato') return { allowed: false, reason: 'VEHICLE_NOT_VERIFIED' };
   if (!String(v.license_number ?? '').trim() || !String(v.license_city ?? '').trim()) return { allowed: false, reason: 'NCC_LICENSE_INCOMPLETE' };
+  if (v.documents_approved !== true) return { allowed: false, reason: 'NCC_DOCUMENTS_NOT_APPROVED' };
   return { allowed: true, reason: 'AUTHORIZED' };
 }

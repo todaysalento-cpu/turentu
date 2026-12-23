@@ -1,4 +1,5 @@
 
+import {assertLaunchEnabled} from '../production-guard/commercial-launch.service.js';
 import {randomUUID} from 'node:crypto';
 
 import {
@@ -91,6 +92,7 @@ export async function prepareWalletRechargeTx(
   ]);
 
   if(inserted.rowCount===1){
+    assertLaunchEnabled('WALLET_RECHARGE_ENABLED');
 
     return {
       record:inserted.rows[0],

@@ -24,6 +24,7 @@ import {
 import { assertCommercialBooking } from '../services/production-guard/booking-guard.service.js';
 import { cercaSlotUltra } from '../services/search/search.service.js';
 import { catalogoBookingEnabled, isCatalogoSlot } from '../services/search/search-catalogo-territoriale.service.js';
+import {assertLaunchEnabled,requireLaunch} from '../services/production-guard/commercial-launch.service.js';
 import express from 'express';
 import Stripe from 'stripe';
 import { authMiddleware } from '../middleware/auth.js';
@@ -272,6 +273,10 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
 
     walletRequest = usaWallet === true;
 
+    if(!walletRequest){
+      assertLaunchEnabled('STRIPE_BOOKING_ENABLED');
+    }
+
     if(walletRequest) {
 
       walletKey = validateBookingIdempotencyKey(
@@ -463,6 +468,10 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
     // POPBUS confermata = corsa reale, non nuova richiesta di formazione.
     // Fail-closed: il percorso Booking diretto non e' ancora implementato.
     // Non creare richieste_pop_bus, pending o PaymentIntent per questa corsa.
+    if(isPopbusSlot(quotation)){
+      assertLaunchEnabled('POPBUS_BOOKING_ENABLED');
+    }
+
     const popbusConfermata = isPopbusSlot(quotation) &&
       (quotation.tipo_corsa === 'riempimento' || quotation.attivazione_stato === 'confermata' ||
        (quotation.corsa_id != null && !String(quotation.id).startsWith('virtual_pop_')));
@@ -1191,7 +1200,7 @@ router.post('/ar/preview', authMiddleware, async (req, res) => {
 
 // A/R NCC STEP 4: preparazione atomica dei due pending e due PI manuali.
 // Il checkout A/R non abilita accettazione o cattura individuale.
-router.post(['/ar/payment-intents', '/ar/private-test/payment-intents', '/ar/private/payment-intents'], authMiddleware, async (req, res) => {
+router.post(['/ar/payment-intents', '/ar/private-test/payment-intents', '/ar/private/payment-intents'], authMiddleware, requireLaunch('STRIPE_BOOKING_ENABLED','AR_BOOKING_ENABLED'), async (req, res) => {
   if (req.path === '/ar/private/payment-intents' && !(process.env.PRIVATE_AR_LIVE_ENABLED === 'true' && process.env.STRIPE_SECRET_KEY?.startsWith('sk_live_'))) {
     return res.status(503).json({ code: 'PRIVATE_AR_LIVE_DISABLED', error: 'Checkout Privata A/R non disponibile' });
   }
@@ -1382,7 +1391,7 @@ function popbusArCheckoutEnabled() {
     process.env.POPBUS_AR_FINALIZATION_ENABLED === 'true';
 }
 
-router.post('/ar/popbus/payment-intents', authMiddleware, async (req, res) => {
+router.post('/ar/popbus/payment-intents', authMiddleware, requireLaunch('STRIPE_BOOKING_ENABLED','AR_BOOKING_ENABLED','POPBUS_BOOKING_ENABLED'), async (req, res) => {
   if (!popbusArCheckoutEnabled()) return res.status(503).json({ code: 'AR_CHECKOUT_DISABLED' });
   const input = req.body?.tratte;
   if (!Array.isArray(input) || input.length !== 2 ||

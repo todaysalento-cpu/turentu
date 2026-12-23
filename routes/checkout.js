@@ -7,6 +7,12 @@ const stripe = new Stripe(process.env.STRIPE_SECRET_KEY, {
 });
 
 // POST /api/checkout
+router.post('/', (req,res)=>{
+  return res.status(410).json({
+    code:'LEGACY_CHECKOUT_DISABLED'
+  });
+});
+
 router.post('/', async (req, res) => {
   try {
     const { amount, description } = req.body; // dati dal frontend

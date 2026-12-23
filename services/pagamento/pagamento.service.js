@@ -7,6 +7,10 @@ const stripe = new Stripe(process.env.STRIPE_SECRET_KEY, { apiVersion: '2022-11-
  * Crea PaymentIntent e registra pagamento
  */
 export async function creaPagamentoStripe(prenotazioneId, importo, tipoCorsa, client) {
+  throw Object.assign(
+    new Error('LEGACY_PAYMENT_CREATION_DISABLED'),
+    {status:410,code:'LEGACY_PAYMENT_CREATION_DISABLED'}
+  );
   let localClient = false;
   if (!client) {
     client = await pool.connect();

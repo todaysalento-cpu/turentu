@@ -1,4 +1,5 @@
 
+import {assertLaunchEnabled} from '../production-guard/commercial-launch.service.js';
 import { createHash, randomUUID } from 'node:crypto';
 
 function fail(code,status=409) {
@@ -79,6 +80,7 @@ export async function claimBookingIdempotencyTx(
   );
 
   if(inserted.rowCount === 1) {
+    assertLaunchEnabled('WALLET_BOOKING_ENABLED');
     return {
       replay:false,
       record:inserted.rows[0]

@@ -12,6 +12,7 @@ import {classifyWalletRegistryError}
   from '../services/payments/wallet-reconciliation.service.js';
 import { getWalletBalance } from '../services/payments/wallet-balance.service.js';
 import { creditWalletRecharge } from '../services/payments/wallet-recharge.service.js';
+import {assertLaunchEnabled,requireLaunch} from '../services/production-guard/commercial-launch.service.js';
 import express from 'express';
 import { authMiddleware } from '../middleware/auth.js';
 import { pool } from '../db/db.js';
@@ -135,6 +136,8 @@ router.post('/ricarica/init', authMiddleware, async (req,res)=>{
           rechargeId:record.id
         });
       }
+
+      assertLaunchEnabled('WALLET_RECHARGE_ENABLED');
 
       intent=await stripe.paymentIntents.create({
 

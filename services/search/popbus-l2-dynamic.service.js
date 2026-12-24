@@ -3,8 +3,10 @@ import { readFileSync } from 'node:fs';
 import { classePercorrenza, QUALITA_PERCORRENZA } from '../popbus/v2/model.js';
 import { getDurataDistanza } from '../../utils/maps.util.js';
 
-const RADIUS = 1500;
-const MAX_SIDE = 2;
+export const L2_COLLECTION_RADIUS_METERS = 15000;
+export const L2_COLLECTION_ACCESS_MS = 15*60000;
+// Bacino geografico ampio, ma routing limitato alle alternative piu vicine.
+const MAX_SIDE = 4;
 const valid = p => Number.isFinite(p?.lat) && Number.isFinite(p?.lon) &&
   Math.abs(p.lat)<=90 && Math.abs(p.lon)<=180 && (p.lat!==0 || p.lon!==0);
 const validId = id => /^[1-9]\d*$/.test(String(id)) && Number.isSafeInteger(Number(id));
@@ -44,7 +46,7 @@ const pointSql = areaSql+`
  AND ST_Covers(ST_SetSRID(ST_GeomFromGeoJSON($3::text),4326),n.posizione::geometry)
  AND ST_DWithin(p.geom::geography,f.posizione::geography,$4::float8)
  AND ($5::bigint IS NULL OR f.id=$5)
- ORDER BY (f.attiva AND f.verificata) DESC,ST_Distance(p.geom::geography,f.posizione::geography),f.id
+ ORDER BY ST_Distance(p.geom::geography,f.posizione::geography),(f.attiva AND f.verificata) DESC,f.id
  LIMIT $6`;
 const nodeSql = areaSql+`
  SELECT n.id nodo,n.nome
@@ -65,7 +67,7 @@ function requested(p,n) {
     da_confermare:true,livello:'L2',riferimento_nodo:true,l2_dinamica:true};
 }
 async function candidates(db,p,id=null) {
-  const {rows}=await db.query(pointSql,[p.lon,p.lat,region(),RADIUS,id,id?1:MAX_SIDE]);
+  const {rows}=await db.query(pointSql,[p.lon,p.lat,region(),L2_COLLECTION_RADIUS_METERS,id,id?1:MAX_SIDE]);
   return rows.filter(r=>validId(r.id)&&validId(r.nodo)&&valid({lat:Number(r.lat),lon:Number(r.lon)})).map(candidate);
 }
 async function reference(db,p) {
@@ -83,6 +85,8 @@ async function excluded(db,a,b) {
 const pair = (salita,discesa,bus,access,exit,origine,destinazione) => ({
   salita,discesa,livello:'L2',l2_dinamica:true,stato_territoriale:'provvisorio',
   richiesta:{origine:{lat:origine.lat,lon:origine.lon},destinazione:{lat:destinazione.lat,lon:destinazione.lon}},
+  accesso_salita_minuti:access.durataMs/60000, accesso_discesa_minuti:exit.durataMs/60000,
+  accesso_salita_km:access.distanzaKm, accesso_discesa_km:exit.distanzaKm,
   distanza_tratta_km:bus.distanzaKm,durata_tratta_minuti:bus.durataMs/60000,
   durata_totale_minuti:(access.durataMs+bus.durataMs+exit.durataMs)/60000
 });
@@ -100,14 +104,6 @@ export async function cercaL2Dinamico({pool,origine,destinazione,distanzaKm,dura
   const refA=await reference(pool,origine),refB=await reference(pool,destinazione);
   // Il nodo e' solamente un riferimento per persistere la domanda; non e' una fermata.
   if(!refA||!refB)return [];
-  const choices=[];
-  for(const s of [...a,refA])for(const d of [...b,refB]) {
-    const count=Number(!!s.fermata_id)+Number(!!d.fermata_id);
-    if(count&&s.nodo_territoriale_id!==d.nodo_territoriale_id&&!same(s,d))choices.push({s,d,count});
-  }
-  choices.sort((x,y)=>y.count-x.count ||
-    Number(y.s.fermata_verificata===true)+Number(y.d.fermata_verificata===true)-
-    Number(x.s.fermata_verificata===true)-Number(x.d.fermata_verificata===true));
   const cache=new Map();
   async function leg(from,to) {
     if(same(from,to))return zero;
@@ -116,22 +112,44 @@ export async function cercaL2Dinamico({pool,origine,destinazione,distanzaKm,dura
     if(!cache.has(k))cache.set(k,(async()=>{try{const r=await route(from,to);return metrics(r)?r:null;}catch{return null;}})());
     return cache.get(k);
   }
-  // Primo gruppo con massimo numero di fermate; preferire evidenza verificata, poi tempo.
+  // Valuta prima gli accessi reali, in modo da non privilegiare il solo raggio in linea d'aria.
+  // Una fermata oltre 15 minuti non viene proposta anche se e' entro 15 km.
+  const incoming=[],outgoing=[];
+  for(const s of [...a,refA]){
+    const access=await leg(origine,s);
+    if(access&&access.durataMs<=L2_COLLECTION_ACCESS_MS)incoming.push({s,access});
+  }
+  for(const d of [...b,refB]){
+    const exit=await leg(d,destinazione);
+    if(exit&&exit.durataMs<=L2_COLLECTION_ACCESS_MS)outgoing.push({d,exit});
+  }
+  const choices=[];
+  for(const {s,access} of incoming)for(const {d,exit} of outgoing) {
+    const count=Number(!!s.fermata_id)+Number(!!d.fermata_id);
+    if(count&&s.nodo_territoriale_id!==d.nodo_territoriale_id&&!same(s,d))
+      choices.push({s,d,access,exit,count});
+  }
+  const confirmed=x=>Number(x.s.fermata_verificata===true)+Number(x.d.fermata_verificata===true);
+  // Due punti di raccolta prima di uno; a parita di punti, minimo tempo di accesso.
+  choices.sort((x,y)=>y.count-x.count ||
+    (x.access.durataMs+x.exit.durataMs)-(y.access.durataMs+y.exit.durataMs) ||
+    confirmed(y)-confirmed(x) ||
+    (x.access.distanzaKm+x.exit.distanzaKm)-(y.access.distanzaKm+y.exit.distanzaKm));
   for(const count of [2,1]) {
     const out=[];
-    for(const {s,d} of choices.filter(x=>x.count===count)) {
+    let attempts=0;
+    for(const {s,d,access,exit} of choices.filter(x=>x.count===count)) {
       if(await excluded(pool,s,d))continue;
-      const access=await leg(origine,s); if(!access||access.durataMs>720000)continue;
-      const exit=await leg(d,destinazione); if(!exit||exit.durataMs>720000)continue;
+      // Limita le richieste stradali senza bloccare la raccolta della domanda.
+      if(attempts++>=8)break;
       const bus=await leg(s,d);
       if(!metrics(bus)||classePercorrenza({},bus.distanzaKm)!=='MEDIA')continue;
       if(access.distanzaKm+bus.distanzaKm+exit.distanzaKm>
          direct.distanzaKm*(1+QUALITA_PERCORRENZA.MEDIA.maxDeviazionePct/100))continue;
       out.push(pair(s,d,bus,access,exit,origine,destinazione));
+      if(out.length===3)break;
     }
-    if(out.length)return out.sort((x,y)=>Number(y.salita.fermata_verificata===true)+Number(y.discesa.fermata_verificata===true)-
-      Number(x.salita.fermata_verificata===true)-Number(x.discesa.fermata_verificata===true)||
-      x.durata_totale_minuti-y.durata_totale_minuti).slice(0,3);
+    if(out.length)return out;
   }
   // Nessuna coppia praticabile: richiesta indicativa sugli indirizzi, non sui centroidi.
   // Non si modifica il catalogo, ne si rende attivabile la richiesta.

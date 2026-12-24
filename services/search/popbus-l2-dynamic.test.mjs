@@ -64,6 +64,61 @@ test('ricerca L2: due candidate senza associazione, restano provvisorie',async()
   const mutated=structuredClone(q);mutated.fermate_pixel_popbus.salita.lat+=0.0001;
   await assert.rejects(validatePixelStops(db,mutated,mutated),/Punti cambiati/);
 });
+test('bacino L2: Maglie simulata a 8 km, massimo 15 minuti per lato',async()=>{
+  const maglie={lat:start.lat+0.075,lon:start.lon};
+  const tooFar={lat:start.lat+0.16,lon:start.lon};
+  await db.exec(`
+    INSERT INTO pixel_fermate_fonti VALUES(421,'non_ammessa');
+    INSERT INTO pixel_fermate VALUES
+     (700,6,'Maglie L2 test',ST_Point(${maglie.lon},${maglie.lat},4326),false,false,'{L2}',null),
+     (701,6,'Oltre raggio L2',ST_Point(${tooFar.lon},${tooFar.lat},4326),false,false,'{L2}',null);
+  `);
+  const simulate=ms=>async(a,b)=>{
+    if(eq(a,start)&&eq(b,maglie))return {distanzaKm:10.3,durataMs:ms};
+    if(eq(a,start)&&eq(b,tooFar))return {distanzaKm:1,durataMs:60000}; // comunque fuori raggio
+    return route(a,b);
+  };
+  try{
+    const [p]=await cercaLivelli({...params,route:simulate(14*60000)});
+    assert.equal(p.salita.fermata_id,'700');assert.equal(p.discesa.fermata_id,'535');
+    assert.equal(p.accesso_salita_minuti,14);
+    assert.ok(await rileggiL2Dinamico(db,quote(p)));
+    const [atLimit]=await cercaLivelli({...params,route:simulate(15*60000)});
+    assert.equal(atLimit.salita.fermata_id,'700');
+    const [late]=await cercaLivelli({...params,route:simulate(15*60000+1)});
+    assert.equal(late.salita.fermata_id,null);assert.equal(late.discesa.fermata_id,'535');
+    // Una coppia L2 associata ha lo stesso bacino maggiorato.
+    await db.exec(`
+      INSERT INTO popbus_lati_livello VALUES
+        ('L2',6,3,'origine',null,'Maglie',${maglie.lat},${maglie.lon},700,true,ST_Point(${maglie.lon},${maglie.lat},4326)),
+        ('L2',6,3,'destinazione',null,'Brindisi',${drop.lat},${drop.lon},535,true,ST_Point(${drop.lon},${drop.lat},4326));
+    `);
+    const [associated]=await cercaLivelli({...params,route:simulate(14*60000)});
+    assert.equal(associated.salita.fermata_id,'700');assert.equal(associated.l2_dinamica,undefined);
+    const [over]=await cercaLivelli({...params,route:simulate(15*60000+1)});
+    assert.equal(over.salita.fermata_id,null);
+    // Fuori dal nuovo perimetro (flag spenta), la stessa coppia non e' inclusa.
+    process.env.POPBUS_PUGLIA_DOMANDA='0';
+    assert.deepEqual(await cercaLivelli({...params,route:simulate(14*60000)}),[]);
+  }finally{
+    process.env.POPBUS_PUGLIA_DOMANDA='1';
+    await db.exec('DELETE FROM popbus_lati_livello; DELETE FROM pixel_fermate_fonti WHERE fermata_id=421; DELETE FROM pixel_fermate WHERE id IN (700,701)');
+  }
+});
+test('L2: scelta ordinata per tempo di accesso stradale',async()=>{
+  const slower=pick, faster={lat:start.lat+0.045,lon:start.lon};
+  await db.exec(`INSERT INTO pixel_fermate VALUES(702,6,'Raccolta piu rapida',ST_Point(${faster.lon},${faster.lat},4326),false,false,'{L2}',null)`);
+  const simulate=async(a,b)=>{
+    if(eq(a,start)&&eq(b,slower))return {distanzaKm:3,durataMs:13*60000};
+    if(eq(a,start)&&eq(b,faster))return {distanzaKm:5,durataMs:8*60000};
+    return route(a,b);
+  };
+  try{
+    const p=await cercaLivelli({...params,route:simulate});
+    assert.equal(p[0].salita.fermata_id,'702');assert.equal(p[0].accesso_salita_minuti,8);
+    assert.equal(p[1].salita.fermata_id,'421');assert.equal(p[1].accesso_salita_minuti,13);
+  }finally{await db.exec('DELETE FROM pixel_fermate WHERE id=702');}
+});
 test('esclusione direzionale: non propone la fermata esclusa, conserva la domanda',async()=>{
   await db.exec("INSERT INTO pixel_fermate_tratte VALUES(421,'esclusa','L2',6,3)");
   const [p]=await cercaLivelli(params);
@@ -90,6 +145,21 @@ test('coppie impossibili: fallback sulle coordinate senza deviazione inventata',
   const [p]=await cercaLivelli({...params,route:impossible});
   assert.equal(p.salita.fermata_id,null);assert.equal(p.discesa.fermata_id,null);
   assert.equal(p.distanza_tratta_km,100);
+});
+test('limiti L1 e L3 e richieste evento non vengono ampliati',async()=>{
+  for(const [km,event] of [[20,null],[170,null],[100,117]]){
+    const queries=[];
+    const fake={query:async(sql,values)=>{
+      queries.push(values);
+      return {rows:[{livello:km<40?'L1':km>150?'L3':'L2',
+        origine:'6',destinazione:'3',origine_nome:'Tiggiano',destinazione_nome:'Brindisi',
+        origine_lat:start.lat,origine_lon:start.lon,origine_id:'421',origine_ok:true,
+        destinazione_lat:finish.lat,destinazione_lon:finish.lon,destinazione_id:'535',destinazione_ok:true}]};
+    }};
+    const [p]=await cercaLivelli({...params,pool:fake,distanzaKm:km,eventoId:event,
+      route:async()=>({distanzaKm:km,durataMs:km*60000})});
+    assert.ok(p);assert.equal(queries[0][7],1500);
+  }
 });
 test('non estende finestra temporale, eventi, territorio o livelli',async()=>{
   for(const delta of [{partenza:new Date(Date.now()+2*3600000)},{distanzaKm:20},

@@ -17,3 +17,11 @@ Collaudo sui dati reali in transazione READ ONLY e routing API Turentu:
 - Tiggiano–Aeroporto BDS: 106,834 km diretti; due opzioni L2 provvisorie, SP81 #421 o #437 verso #535 (candidata presso aeroporto); 104,809/104,988 km di tratta, rilettura esatta positiva.
 - Ceglie Messapica–Gallipoli: 123,168 km diretti; opzione mista, partenza richiesta + candidata #517; 122,352 km di tratta, rilettura positiva.
 - Nessun deploy fatto. Prima del rilascio, verificare regressioni e fare prova nell'app contro API di collaudo (nessuna carta reale).
+
+## V1.1 – Bacino sovracomunale
+- Con flag L2 dinamica attiva, richieste L2 non evento: ricerca in linea d'aria entro 15 km, accesso/uscita stradale entro 15 minuti per lato (prima 1,5 km e 12 min).
+- Massimo 4 candidate vicine per lato; verifica stradale e limite 20% invariati; ordinamento per numero di punti di raccolta, tempo di accesso stradale, evidenza e distanza. Si provano fino a 8 combinazioni stradali per gruppo e si conservano fino a 3 alternative. Fallback indicativo esatto come V1.
+- Le coppie già associate usano il medesimo bacino quando L2 dinamica è abilitata. L1/L3 ed eventi conservano i limiti precedenti.
+- Test cumulativi `node --test services/search/popbus-l2-dynamic.test.mjs`: 10/10 PASS (inclusi 15 min esatti, oltre 15 min, fuori 15 km, ordinamento accessi e checkout simulato).
+- Collaudo sui dati reali in sola lettura: San Cassiano–Brindisi centro, Maglie #464 → candidata Brindisi #535, accesso 13,65 min, uscita 4,83 min, deviazione 13,53%; San Cassiano–BDS, stessa coppia, accesso 13,65 min e uscita 3,41 min, deviazione 2,74%. Rilettura identica. Tutti punti ancora provvisori.
+- Nessuna modifica DB, flag o pagamento; il deploy rimane separato.

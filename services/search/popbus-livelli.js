@@ -1,5 +1,5 @@
 import { nodiDomanda } from './popbus-nodi-domanda.js';
-import { cercaL2Dinamico, l2DynamicEnabled } from './popbus-l2-dynamic.service.js';
+import { cercaL2Dinamico, l2DynamicEnabled, L2_COLLECTION_RADIUS_METERS, L2_COLLECTION_ACCESS_MS } from './popbus-l2-dynamic.service.js';
 import { classePercorrenza, QUALITA_PERCORRENZA } from '../popbus/v2/model.js';
 import { getDurataDistanza } from '../../utils/maps.util.js';
 
@@ -23,13 +23,19 @@ export async function cercaLivelli({pool,origine,destinazione,distanzaKm,durataM
   const livello=livelloPerKm(distanzaKm);
   if (!(Date.parse(partenza)>Date.now()+6*3600000)) return [];
   if (!livelliAttivi() || !livello || !['andata','ritorno'].includes(verso)) return [];
-  const {rows}=await pool.query(sql+`
-    AND ST_DWithin(a.punto,ST_SetSRID(ST_Point($4,$5),4326)::geography,1500)
-    AND ST_DWithin(b.punto,ST_SetSRID(ST_Point($6,$7),4326)::geography,1500)
-    ORDER BY a.verificata DESC,b.verificata DESC,a.origine,b.destinazione LIMIT 8`,
-    [livello,verso==='ritorno'?eventoId:null,verso==='andata'?eventoId:null,
-     origine.lon,origine.lat,destinazione.lon,destinazione.lat]);
   const dynamic = livello==='L2' && eventoId==null && l2DynamicEnabled();
+  const radius = dynamic ? L2_COLLECTION_RADIUS_METERS : 1500;
+  const maxAccess = dynamic ? L2_COLLECTION_ACCESS_MS : 720000;
+  const {rows}=await pool.query(sql+`
+    AND ST_DWithin(a.punto,ST_SetSRID(ST_Point($4,$5),4326)::geography,$8::float8)
+    AND ST_DWithin(b.punto,ST_SetSRID(ST_Point($6,$7),4326)::geography,$8::float8)
+    ORDER BY a.verificata DESC,b.verificata DESC,
+      CASE WHEN $9::boolean THEN
+        ST_Distance(a.punto,ST_SetSRID(ST_Point($4,$5),4326)::geography)+
+        ST_Distance(b.punto,ST_SetSRID(ST_Point($6,$7),4326)::geography) ELSE 0 END,
+      a.origine,b.destinazione LIMIT 8`,
+    [livello,verso==='ritorno'?eventoId:null,verso==='andata'?eventoId:null,
+     origine.lon,origine.lat,destinazione.lon,destinazione.lat,radius,dynamic]);
   if (!dynamic && !rows.length && !process.env.POPBUS_L1_PAIRS?.trim() &&
       [origine.lon,origine.lat,destinazione.lon,destinazione.lat].every(Number.isFinite)) {
     rows.push(...await nodiDomanda(pool,livello,eventoId,verso,
@@ -46,13 +52,19 @@ export async function cercaLivelli({pool,origine,destinazione,distanzaKm,durataM
     const [access,bus,exit]=await Promise.all([leg(origine,salita),leg(salita,discesa),leg(discesa,destinazione)]);
     if(![access,bus,exit].every(x=>Number.isFinite(x?.distanzaKm)&&Number.isFinite(x.durataMs)&&
        x.distanzaKm>=0&&x.durataMs>=0) || bus.durataMs<=0 || livelloPerKm(bus.distanzaKm)!==livello ||
-       Math.max(access.durataMs,exit.durataMs)>720000 ||
+       Math.max(access.durataMs,exit.durataMs)>maxAccess ||
        access.distanzaKm+bus.distanzaKm+exit.distanzaKm>distanzaKm*(1+QUALITA_PERCORRENZA[classePercorrenza({},distanzaKm)].maxDeviazionePct/100)) continue;
     pairs.push({salita,discesa,livello,stato_territoriale:'provvisorio',distanza_tratta_km:bus.distanzaKm,
+      ...(dynamic && {accesso_salita_minuti:access.durataMs/60000,accesso_discesa_minuti:exit.durataMs/60000}),
       durata_tratta_minuti:bus.durataMs/60000,durata_totale_minuti:(access.durataMs+bus.durataMs+exit.durataMs)/60000});
   }
-  if (!pairs.length && dynamic) return cercaL2Dinamico({pool,origine,destinazione,distanzaKm,durataMs,partenza,eventoId,route});
-  return pairs;
+  if (dynamic && !pairs.some(p=>p.salita.fermata_id && p.discesa.fermata_id)) {
+    const discovered=await cercaL2Dinamico({pool,origine,destinazione,distanzaKm,durataMs,partenza,eventoId,route});
+    if(discovered.some(p=>p.salita.fermata_id || p.discesa.fermata_id) || !pairs.length)return discovered;
+  }
+  return dynamic ? pairs.sort((a,b)=>
+    a.accesso_salita_minuti+a.accesso_discesa_minuti-b.accesso_salita_minuti-b.accesso_discesa_minuti ||
+    a.durata_totale_minuti-b.durata_totale_minuti) : pairs;
 }
 
 export async function rileggiLivello(client,livello,a,b,event,verso){

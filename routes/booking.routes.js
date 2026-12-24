@@ -24,7 +24,7 @@ import {
 import { assertCommercialBooking } from '../services/production-guard/booking-guard.service.js';
 import { cercaSlotUltra } from '../services/search/search.service.js';
 import { catalogoBookingEnabled, isCatalogoSlot } from '../services/search/search-catalogo-territoriale.service.js';
-import {assertLaunchEnabled,requireLaunch} from '../services/production-guard/commercial-launch.service.js';
+import {assertLaunchEnabled,requireLaunch,launchEnabled} from '../services/production-guard/commercial-launch.service.js';
 import express from 'express';
 import Stripe from 'stripe';
 import { authMiddleware } from '../middleware/auth.js';
@@ -1243,6 +1243,18 @@ router.post('/ar/preview', authMiddleware, async (req, res) => {
 
 
 // A/R NCC STEP 4: preparazione atomica dei due pending e due PI manuali.
+// Capacita' di checkout: il server resta l'autorita' per tutti i flag commerciali.
+router.get('/checkout-capabilities', (req,res) => {
+  res.set('Cache-Control','no-store');
+  const stripeEnabled=launchEnabled('STRIPE_BOOKING_ENABLED');
+  const arEnabled=stripeEnabled&&launchEnabled('AR_BOOKING_ENABLED');
+  const live=process.env.STRIPE_SECRET_KEY?.startsWith('sk_live_')===true;
+  const test=process.env.STRIPE_SECRET_KEY?.startsWith('sk_test_')===true;
+  res.json({oneWayCard:stripeEnabled,privateARLive:arEnabled&&live&&launchEnabled('PRIVATE_AR_LIVE_ENABLED'),
+    privateARTest:arEnabled&&test&&launchEnabled('PRIVATE_AR_PROVISIONAL_TEST_ENABLED'),
+    sharedAR:false,popbusAR:arEnabled&&launchEnabled('POPBUS_BOOKING_ENABLED')&&popbusArCheckoutEnabled()});
+});
+
 // Il checkout A/R non abilita accettazione o cattura individuale.
 router.post(['/ar/payment-intents', '/ar/private-test/payment-intents', '/ar/private/payment-intents'], authMiddleware, requireLaunch('STRIPE_BOOKING_ENABLED','AR_BOOKING_ENABLED'), async (req, res) => {
   if (req.path === '/ar/private/payment-intents' && !(process.env.PRIVATE_AR_LIVE_ENABLED === 'true' && process.env.STRIPE_SECRET_KEY?.startsWith('sk_live_'))) {
@@ -1265,6 +1277,7 @@ router.post(['/ar/payment-intents', '/ar/private-test/payment-intents', '/ar/pri
   const groupId = uuidv4();
   const expiresAt = new Date(Date.now() + 30 * 60000).toISOString();
   const intents = [];
+  let stripeStarted=false;
   let client;
   let transaction = false;
   let committed = false;
@@ -1296,6 +1309,9 @@ router.post(['/ar/payment-intents', '/ar/private-test/payment-intents', '/ar/pri
         throw Object.assign(new Error('Opzione NCC privata non più disponibile'), { status: 409 });
       }
       const cents = Math.round(Number(quote.prezzo) * 100);
+      if (item.prezzo_cents != null && item.prezzo_cents !== cents) {
+        throw Object.assign(new Error('Il prezzo della tratta e cambiato: ripeti la ricerca'), { status: 409, code: 'AR_REQUOTE_REQUIRED' });
+      }
       if (quote.prezzo == null || quote.prezzo === '' || !Number.isSafeInteger(cents) || cents < 50) {
         throw Object.assign(new Error('Prezzo non quotato dal server'), { status: 409 });
       }
@@ -1308,7 +1324,7 @@ router.post(['/ar/payment-intents', '/ar/private-test/payment-intents', '/ar/pri
       }
       prepared.push({ item, quote, o, d, count, when, cents, distanza, durata });
     }
-    if (new Date(prepared[1].when).getTime() <= new Date(prepared[0].when).getTime()) {
+    if (prepared[0].count !== prepared[1].count || new Date(prepared[1].when).getTime() <= new Date(prepared[0].when).getTime()) {
       throw Object.assign(new Error('Il ritorno deve seguire l’andata'), { status: 400 });
     }
 
@@ -1327,6 +1343,7 @@ router.post(['/ar/payment-intents', '/ar/private-test/payment-intents', '/ar/pri
     const rows = [];
     for (const leg of prepared) {
       const requestId = uuidv4();
+      stripeStarted=true;
       const intent = await stripe.paymentIntents.create({
         amount: leg.cents,
         currency: 'eur',
@@ -1387,7 +1404,7 @@ router.post(['/ar/payment-intents', '/ar/private-test/payment-intents', '/ar/pri
     }
     console.error('[AR PAYMENT-INTENTS]', groupId, err);
     return res.status(err.status || 500).json({ code: err.code || 'AR_CHECKOUT_ERROR',
-      error: err.status ? err.message : 'Checkout A/R non riuscito' });
+      error: err.status ? err.message : 'Checkout A/R non riuscito', preparationNotStarted:!stripeStarted });
   } finally {
     if (client) client.release();
   }
@@ -1436,7 +1453,7 @@ function popbusArCheckoutEnabled() {
 }
 
 router.post('/ar/popbus/payment-intents', authMiddleware, requireLaunch('STRIPE_BOOKING_ENABLED','AR_BOOKING_ENABLED','POPBUS_BOOKING_ENABLED'), async (req, res) => {
-  if (!popbusArCheckoutEnabled()) return res.status(503).json({ code: 'AR_CHECKOUT_DISABLED' });
+  if (!popbusArCheckoutEnabled()) return res.status(503).json({ code: 'AR_CHECKOUT_DISABLED', error:'Checkout PopBus A/R non disponibile' });
   const input = req.body?.tratte;
   if (!Array.isArray(input) || input.length !== 2 ||
       input[0]?.ar_tratta !== 'andata' || input[1]?.ar_tratta !== 'ritorno') {
@@ -1444,6 +1461,7 @@ router.post('/ar/popbus/payment-intents', authMiddleware, requireLaunch('STRIPE_
   }
   const groupId = uuidv4();
   const intents = [];
+  let stripeStarted=false;
   let client;
   try {
     const legs = [];
@@ -1461,11 +1479,11 @@ router.post('/ar/popbus/payment-intents', authMiddleware, requireLaunch('STRIPE_
         coord: { lat: o.lat, lon: o.lon }, coordDest: { lat: d.lat, lon: d.lon },
         start_datetime: when, posti_richiesti: count,
         evento_id: req.body?.evento_id ?? slot.evento_id, evento_tratta: leg.ar_tratta, livelli_v3:leg.livelli_v3===true, punti_da_confermare: leg.punti_da_confermare === true
-      });
+      }, { prenotazioneCatalogo: catalogoBookingEnabled() && isCatalogoSlot(slot.id) });
       const quote = results.find(item => item.id === slot.id && isPopbusSlot(item));
       const cents = Math.round(Number(quote?.prezzo) * 100);
       if (!quote || quote.corsa_id != null || !Number.isSafeInteger(cents) || cents < 50 ||
-          leg.prezzo_cents !== cents) {
+          leg.prezzo_cents !== cents || (quote.prezzo_massimo_popbus != null && quote.prezzo_massimo_popbus !== leg.prezzo_massimo_popbus)) {
         throw Object.assign(new Error('La quotazione PopBus è cambiata: ripeti la ricerca'), { status: 409 });
       }
       legs.push({ leg, quote, when, count, deadline, cents });
@@ -1510,6 +1528,7 @@ router.post('/ar/popbus/payment-intents', authMiddleware, requireLaunch('STRIPE_
     }
     const expiresAt = new Date(Math.min(Date.now() + 30 * 60000, ...legs.map(x => Date.parse(x.deadline.deadline))));
     for (const leg of staged) {
+      stripeStarted=true;
       const intent = await stripe.paymentIntents.create({
         amount: leg.cents, currency: 'eur', capture_method: 'manual',
         metadata: { tipo: 'popbus', requestId: leg.requestId, clienteId: String(req.user.id),
@@ -1537,7 +1556,7 @@ router.post('/ar/popbus/payment-intents', authMiddleware, requireLaunch('STRIPE_
     for (const intent of intents) {
       await stripe.paymentIntents.cancel(intent.id).catch(console.error);
     }
-    return res.status(err.status || 500).json({ error: err.status ? err.message : 'Preparazione PopBus A/R non riuscita' });
+    return res.status(err.status || 500).json({ error: err.status ? err.message : 'Preparazione PopBus A/R non riuscita', preparationNotStarted:!stripeStarted });
   } finally {
     client?.release();
   }

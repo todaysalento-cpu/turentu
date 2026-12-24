@@ -13,6 +13,7 @@ export function createOagProvider({
   apiKey = process.env.OAG_API_KEY,
   fetchImpl = globalThis.fetch,
   timeoutMs = 6000,
+  pageSize = 100,
   authorizeRequest
 } = {}) {
 
@@ -51,7 +52,7 @@ export function createOagProvider({
     const params = new URLSearchParams({
       version: 'v2',
       CodeType: 'IATA',
-      Limit: '10'
+      Limit: String(pageSize)
     });
 
     if (direction === 'arrivals') {
@@ -184,7 +185,7 @@ export function createOagProvider({
       provider: 'oag',
       data: payload.data,
       paging: {
-        limit: 10,
+        limit: pageSize,
         totalCount: payload.paging?.totalCount ?? null,
         totalPages: payload.paging?.totalPages ?? null,
         hasMore: Boolean(nextCursor),

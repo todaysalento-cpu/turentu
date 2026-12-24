@@ -40,6 +40,7 @@ export function createFlightGateway({
   const provider = createOagProvider({
     apiKey: config.apiKey,
     timeoutMs: config.timeoutMs,
+    pageSize: config.pageSize,
     fetchImpl,
     authorizeRequest: () => budget.authorizeRequest()
   });

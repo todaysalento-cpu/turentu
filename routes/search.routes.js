@@ -1,3 +1,5 @@
+import {createSearchGeo} from "../services/geo/geo-search.service.js";
+import {redisClient,ensureRedisReady} from "../redis.js";
 import express from "express";
 import { performance } from "node:perf_hooks";
 // Importazione standard: se nel file di servizio usi 'export async function cercaSlotUltra'
@@ -11,7 +13,7 @@ const router = express.Router();
 
 async function richiestaGooglePlaces(path, fieldMask, body) {
   const apiKey = process.env.GOOGLE_MAPS_API_KEY;
-  if (!apiKey) throw new Error("Google Places non configurato");
+  if (!apiKey) throw Object.assign(new Error("Google Places non configurato"), {code:"GOOGLE_KEY_MISSING"});
   const risposta = await fetch(`https://places.googleapis.com/v1/${path}`, {
     headers: {
       "X-Goog-Api-Key": apiKey,
@@ -29,17 +31,8 @@ async function richiestaGooglePlaces(path, fieldMask, body) {
   return risposta.json();
 }
 
-router.get("/suggerimenti", async (req, res) => {
-  const testo = typeof req.query.testo === "string" ? req.query.testo.trim() : "";
-  if (testo.length < 2 || testo.length > 180) {
-    return res.status(400).json({ error: "Inserisci un nome o un indirizzo valido." });
-  }
-  const soloLocalita = req.query.tipo === 'localita';
-  const poli = soloLocalita ? [] : await suggerimentiPoli(testo).catch(errore => {
-    console.warn("[SEARCH] Catalogo luoghi non disponibile:", errore.code ?? errore.name);
-    return [];
-  });
-  try {
+let geoSearch;
+function searchGeo(){return geoSearch ??= createSearchGeo({redisClient,ensureRedisReady,google:async ({text: testo,soloLocalita})=>{
     const { suggestions = [] } = await richiestaGooglePlaces(
       "places:autocomplete",
       "suggestions.placePrediction.placeId,suggestions.placePrediction.text,suggestions.placePrediction.structuredFormat.mainText",
@@ -52,9 +45,24 @@ router.get("/suggerimenti", async (req, res) => {
       const description = soloLocalita ? placePrediction?.structuredFormat?.mainText?.text : placePrediction?.text?.text;
       return place_id && description ? [{ place_id, description }] : [];
     });
+    return luoghi;
+}});}
+
+router.get("/suggerimenti", async (req, res) => {
+  const testo = typeof req.query.testo === "string" ? req.query.testo.trim() : "";
+  if (testo.length < 2 || testo.length > 180) {
+    return res.status(400).json({ error: "Inserisci un nome o un indirizzo valido." });
+  }
+  const soloLocalita = req.query.tipo === 'localita';
+  const poli = soloLocalita ? [] : await suggerimentiPoli(testo).catch(errore => {
+    console.warn("[SEARCH] Catalogo luoghi non disponibile:", errore.code ?? errore.name);
+    return [];
+  });
+  try {
+    const luoghi = await searchGeo().suggestions({text: testo, soloLocalita});
     return res.set("Cache-Control", "no-store").json([...poli, ...luoghi]);
   } catch (errore) {
-    console.warn("[SEARCH] Suggerimenti Google non disponibili:", errore.http ?? errore.name);
+    console.warn("[SEARCH] Suggerimenti non disponibili:", errore.http ?? errore.code ?? errore.name);
     if (poli.length) return res.set("Cache-Control", "no-store").json(poli);
     return res.status(502).json({ error: "Suggerimenti non disponibili. Riprova." });
   }
@@ -64,6 +72,12 @@ router.get("/luoghi/:placeId", async (req, res) => {
   const { placeId } = req.params;
   if (!/^[A-Za-z0-9._~-]{1,512}$/.test(placeId)) {
     return res.status(400).json({ error: "Località non valida." });
+  }
+  if (placeId.startsWith("geoapify_")) {
+    try {const coordinate=await searchGeo().details(placeId);
+      if(!coordinate)return res.status(404).json({error:"Localita non piu disponibile. Ripeti la ricerca."});
+      return res.set("Cache-Control","no-store").json(coordinate);
+    } catch {return res.status(502).json({error:"Impossibile aprire la localita. Riprova."});}
   }
   if (placeId.startsWith("turentu_")) {
     try {

@@ -23,7 +23,7 @@ test('Flight Gateway spento o chiave assente: manuale disponibile, nessuna chiam
 });
 test('ricerca volo BDS tramite router effettivo, provider e Redis simulati',async t=>{
  let requests=0,allowed=true;
- const impl=async(url,params)=>{requests++;assert.equal(url.hostname,'api.oag.com');assert.equal(url.searchParams.get('ArrivalAirport'),'BDS');assert.equal(url.searchParams.get('Limit'),'100');assert.equal(params.headers['Subscription-Key'],'fake-for-tests');return new Response(JSON.stringify({data:[fixture]}),{status:200});};
+ const impl=async(url,params)=>{requests++;assert.equal(url.hostname,'api.oag.com');assert.equal(url.searchParams.get('ArrivalAirport'),'BDS');assert.equal(url.searchParams.get('Limit'),'10');assert.equal(params.headers['Subscription-Key'],'fake-for-tests');return new Response(JSON.stringify({data:[fixture]}),{status:200});};
  await serve(t,{env,redis:{isReady:true,eval:async()=>allowed?1:-1},fetchImpl:impl},async root=>{
   const url=root+'/search?airport=BDS&direction=arrivals&date=2026-12-25';
   const data=await(await fetch(url)).json();assert.equal(data.available,true);assert.equal(data.flights[0].flightNumber,'AZ1620');
@@ -39,4 +39,27 @@ test('orario transfer arrivo e partenza, buffer e durata, nessun invio al provid
   assert.equal((await calc('departures',60)).suggestedPickupUtc,'2026-12-25T05:30:00.000Z');
   assert.equal((await calc('departures',null)).routeDurationRequired,true);
  });
+});
+
+test('OAG 429 Retry-After: safe quota diagnostic, no retry while open',async t=>{
+ let requests=0,budgetChecks=0;
+ const impl=async()=>{requests++;return new Response(JSON.stringify({message:'Out of call volume quota. Subscription-Key fake-for-tests'}),{status:429,headers:{'Retry-After':'3600','Content-Type':'application/json'}})};
+ await serve(t,{env,redis:{isReady:true,eval:async()=>{budgetChecks++;return 1}},fetchImpl:impl},async root=>{
+  const url=root+'/search?airport=BDS&direction=arrivals&date=2026-12-25';
+  const first=await fetch(url);assert.equal(first.status,503);assert.equal(first.headers.get('retry-after'),'3600');const body=await first.json();assert.equal(body.reason,'FLIGHT_RETRY_LATER');assert.equal(body.retryAfterSeconds,3600);assert.equal(body.manualEntryAvailable,true);assert.doesNotMatch(JSON.stringify(body),/fake-for-tests|Subscription-Key/);
+  const second=await fetch(url);assert.equal(second.status,503);const other=await second.json();assert.ok(other.retryAfterSeconds>=3599);assert.equal(requests,1);assert.equal(budgetChecks,1);
+ });
+});
+test('shared Redis provider cooldown survives a new gateway instance without another budget charge',async t=>{
+ let requests=0,budget=0,ttl=0,reason=null;
+ const redis={isReady:true,pTTL:async()=>ttl||-2,get:async()=>reason,eval:async(script,{arguments:args})=>{if(script.startsWith('local old=')){ttl=Number(args[0]);reason=args[1];return 1;}budget++;return 1;}};
+ const impl=async()=>{requests++;return new Response('Rate limit is exceeded',{status:429,headers:{'Retry-After':'300'}})};
+ await serve(t,{env,redis,fetchImpl:impl},async root=>{const r=await fetch(root+'/search?airport=BDS&direction=arrivals&date=2026-12-25');assert.equal(r.status,503);assert.equal((await r.json()).retryAfterSeconds,300)});
+ await serve(t,{env,redis,fetchImpl:impl},async root=>{const r=await fetch(root+'/search?airport=BRI&direction=departures&date=2026-12-25');assert.equal(r.status,503);assert.equal((await r.json()).retryAfterSeconds,300);});
+ assert.equal(requests,1);assert.equal(budget,1);assert.equal(reason,'OAG_RATE_LIMIT');
+});
+test('400 provider does not retry and keeps manual entry',async t=>{
+ let calls=0;const impl=async()=>{calls++;return new Response('Invalid Limit field, max=10. private example.',{status:400})};
+ await serve(t,{env,redis:{isReady:true,eval:async()=>1},fetchImpl:impl},async root=>{const r=await fetch(root+'/search?airport=BDS&direction=arrivals&date=2026-12-25');assert.equal(r.status,503);const b=await r.json();assert.equal(b.manualEntryAvailable,true);assert.doesNotMatch(JSON.stringify(b),/private example/);});
+ assert.equal(calls,1);
 });

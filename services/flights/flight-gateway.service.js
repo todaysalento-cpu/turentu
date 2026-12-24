@@ -45,6 +45,25 @@ export function createFlightGateway({
     authorizeRequest: () => budget.authorizeRequest()
   });
 
+  // Shared cooldown contains only a reason and TTL, never OAG flight records.
+  // This preserves the provider throttle after a process restart or another replica.
+  const cooldownKey='turentu:{oag}:v1:provider-cooldown';
+  const supportsCooldown=()=>redisClient?.isReady&&typeof redisClient.pTTL==='function'&&typeof redisClient.eval==='function';
+  async function checkProviderCooldown(){
+    if(!supportsCooldown())return;
+    let ttl;try{ttl=await redisClient.pTTL(cooldownKey);}catch{return;}
+    if(ttl>0){
+      let reason=null;try{const r=await redisClient.get(cooldownKey);if(['OAG_QUOTA_EXCEEDED','OAG_RATE_LIMIT','OAG_RATE_OR_QUOTA'].includes(r))reason=r;}catch{}
+      throw Object.assign(Error('FLIGHT_CIRCUIT_OPEN'),{code:'FLIGHT_CIRCUIT_OPEN',retryAfterSeconds:Math.max(1,Math.ceil(ttl/1000)),providerReason:reason});
+    }
+  }
+  async function persistProviderCooldown(error){
+    if(error.status!==429||!supportsCooldown())return;
+    const ttl=Math.max(120,Number.isSafeInteger(error.retryAfterSeconds)?error.retryAfterSeconds:0)*1000;
+    const reason=['OAG_QUOTA_EXCEEDED','OAG_RATE_LIMIT','OAG_RATE_OR_QUOTA'].includes(error.providerReason)?error.providerReason:'OAG_RATE_OR_QUOTA';
+    try{await redisClient.eval("local old=redis.call('PTTL',KEYS[1]); if old<tonumber(ARGV[1]) then redis.call('SET',KEYS[1],ARGV[2],'PX',ARGV[1]); end; return 1",{keys:[cooldownKey],arguments:[String(ttl),reason]});}catch{console.warn('[FLIGHT] COOLDOWN_PERSIST_FAILED');}
+  }
+
   function listAirports() {
     return getFlightAirports(config.airports);
   }
@@ -74,13 +93,15 @@ export function createFlightGateway({
       throw new Error('FLIGHT_INVALID_DIRECTION');
     }
 
-    const result = await circuitBreaker.execute(() => provider.search({
+    await checkProviderCooldown();
+    let result;
+    try{result = await circuitBreaker.execute(() => provider.search({
       airport: airport.iata,
       direction,
       date: input.date,
       flightNumber: input.flightNumber,
       cursor: input.cursor
-    }, { signal }));
+    }, { signal }));}catch(error){await persistProviderCooldown(error);throw error;}
 
     const normalized = normalizeOagFlights(result.data)
       .filter(flight => {

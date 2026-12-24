@@ -72,7 +72,7 @@ export function getFlightConfig(env = process.env) {
       env, 'FLIGHT_DEPARTURE_BUFFER_MINUTES', 90, 0, 360
     ),
 
-    pageSize: readInteger(env, 'FLIGHT_PAGE_SIZE', 100, 1, 100),
+    pageSize: readInteger(env, 'FLIGHT_PAGE_SIZE', 10, 1, 100),
 
     // Disabilitata fino alla verifica della licenza OAG.
     cacheEnabled: false

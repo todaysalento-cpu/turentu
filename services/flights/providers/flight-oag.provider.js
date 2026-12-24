@@ -1,5 +1,33 @@
 const OAG_ENDPOINT = 'https://api.oag.com/flight-instances';
 
+
+// Provider errors are diagnosed using only allowlisted categories; never log raw
+// response bodies, request URLs, credentials or subscription identifiers.
+export function parseRetryAfter(value, now=Date.now()) {
+  if(typeof value!=='string'||!value.trim()) return null;
+  const text=value.trim();
+  const seconds=/^\d+$/.test(text)?Number(text):Math.ceil((Date.parse(text)-now)/1000);
+  return Number.isSafeInteger(seconds)&&seconds>=0&&seconds*1000<=Number.MAX_SAFE_INTEGER-now?seconds:null;
+}
+async function providerErrorCategory(response) {
+  let reader,text='';
+  try {
+    reader=response.body?.getReader();
+    if(reader){const decoder=new TextDecoder();let size=0;
+      while(size<4096){const {done,value}=await reader.read();if(done)break;const n=Math.min(value.byteLength,4096-size);
+        text+=decoder.decode(value.subarray(0,n),{stream:true});size+=n;if(n<value.byteLength)break;}
+      text+=decoder.decode();
+    }
+  } catch {} finally { if(reader){try{void reader.cancel().catch(()=>{});}catch{}} }
+  if(response.status===429){
+    if(/out of call volume|quota|monthly limit|daily limit|subscription limit|call volume/i.test(text))return 'OAG_QUOTA_EXCEEDED';
+    if(/rate limit|too many requests|throttl/i.test(text))return 'OAG_RATE_LIMIT';
+    return 'OAG_RATE_OR_QUOTA';
+  }
+  if(response.status===400&&/limit|page size|pagesize|maximum results/i.test(text))return 'OAG_PARAMETER_LIMIT';
+  return null;
+}
+
 export class OagProviderError extends Error {
   constructor(code, status = null) {
     super(code);
@@ -13,7 +41,7 @@ export function createOagProvider({
   apiKey = process.env.OAG_API_KEY,
   fetchImpl = globalThis.fetch,
   timeoutMs = 6000,
-  pageSize = 100,
+  pageSize = 10,
   authorizeRequest
 } = {}) {
 
@@ -136,10 +164,10 @@ export function createOagProvider({
     }
 
     if (!response.ok) {
-      throw new OagProviderError(
-        `OAG_HTTP_${response.status}`,
-        response.status
-      );
+      const error=new OagProviderError(`OAG_HTTP_${response.status}`,response.status);
+      error.retryAfterSeconds=parseRetryAfter(response.headers?.get?.('Retry-After'));
+      error.providerReason=await providerErrorCategory(response);
+      throw error;
     }
 
     let payload;

@@ -119,11 +119,15 @@ router.get('/search', async (req, res) => {
       });
     }
 
-    console.warn('[FLIGHT] SEARCH_FAILED', code);
+    const providerReason=['OAG_QUOTA_EXCEEDED','OAG_RATE_LIMIT','OAG_RATE_OR_QUOTA','OAG_PARAMETER_LIMIT'].includes(error.providerReason)?error.providerReason:null;
+    const retryAfterSeconds=Number.isSafeInteger(error.retryAfterSeconds)&&error.retryAfterSeconds>0?error.retryAfterSeconds:null;
+    if(retryAfterSeconds!==null)res.set('Retry-After',String(retryAfterSeconds));
+    console.warn('[FLIGHT] SEARCH_FAILED', code, providerReason??'', retryAfterSeconds===null?'':`retry_after_seconds=${retryAfterSeconds}`);
 
     return res.status(503).json({
       available: false,
-      reason: 'FLIGHT_TEMPORARILY_UNAVAILABLE',
+      reason: retryAfterSeconds!==null?'FLIGHT_RETRY_LATER':'FLIGHT_TEMPORARILY_UNAVAILABLE',
+      ...(retryAfterSeconds!==null?{retryAfterSeconds}:{}),
       manualEntryAvailable: true,
       flights: []
     });

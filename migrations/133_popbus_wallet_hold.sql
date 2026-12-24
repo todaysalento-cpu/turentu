@@ -1,5 +1,5 @@
--- DEVELOPMENT DRAFT. Do not copy into migrations or apply to a deployed database.
--- Intentionally denies conversion/capture until settlement integration is ready.
+-- PopBus Wallet: apply after baseline 132, with POPBUS_WALLET_ENABLED OFF.
+-- 133 alone intentionally denies conversion/capture; apply 134-136 in sequence before enabling.
 BEGIN;
 CREATE TABLE public.popbus_wallet_hold (
   richiesta_id bigint PRIMARY KEY REFERENCES public.richieste_pop_bus(id) ON DELETE RESTRICT,

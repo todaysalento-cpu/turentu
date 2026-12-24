@@ -5,6 +5,7 @@ import {
 
 import Stripe from 'stripe';
 import { startTerritorio,expirePopbusWalletHolds } from './services/popbus/v2/territorio.js';
+import { initializePopbusWalletReadiness } from './services/payments/popbus-wallet-rollout.js';
 import { startAccountRemovals } from './services/auth/account-removals.service.js';
 import { startCampaignWorker } from './services/notifications/campaign-worker.service.js';
 import notificationPreferences from './routes/notification-preferences.routes.js';
@@ -204,6 +205,9 @@ const startServer = async () => {
     if (process.env.POPBUS_PUNTI_PROVVISORI === '1' || process.env.POPBUS_TERRITORIO_DRAIN === '1') {
       startTerritorio(pool,new Stripe(process.env.STRIPE_SECRET_KEY,{apiVersion:'2022-11-15'}));
     }
+
+    const popbusWalletReadiness=await initializePopbusWalletReadiness(pool);
+    if(process.env.POPBUS_WALLET_ENABLED==='true') console.log('[POPBUS WALLET READINESS]',popbusWalletReadiness.reason);
 
     flowRegistry.register(onboardingFlow);
     

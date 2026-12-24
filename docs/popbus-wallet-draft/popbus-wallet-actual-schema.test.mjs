@@ -5,6 +5,7 @@ import pg from 'pg';
 import {randomUUID} from 'node:crypto';
 import {claimPopbusWalletAttemptTx,completePopbusWalletAttemptTx,closePopbusWalletAttemptTx,inspectPopbusWalletAttempt} from '../../services/payments/popbus-wallet-attempt.service.js';
 import {popbusHoldReference} from '../../services/payments/popbus-wallet-hold.service.js';
+import {initializePopbusWalletReadiness,popbusWalletReady} from '../../services/payments/popbus-wallet-rollout.js';
 import {getWalletBalance} from '../../services/payments/wallet-balance.service.js';
 import {inspectPopbusHoldAuthorizationTx,bindPopbusHoldPaymentTx,capturePopbusHoldAtEndTx} from '../../services/payments/popbus-wallet-settlement.service.js';
 
@@ -22,7 +23,16 @@ test('sanitized baseline restore and Wallet migrations/settlement', {skip:proces
   // The local PG 18.1 does not implement cloud PG 18.7 internal pg_attver column options.
   sql=sql.replace(/^\\(?:un)?restrict .*$/gm,'').replace(/^CREATE SCHEMA public;$/m,'').replace(/^ALTER TABLE ONLY public\.[^\r\n]+ ALTER COLUMN [^\r\n]+ SET \(pg_attver=\d+\);\r?$/gm,'');
   await q(sql);assert.equal((await q("SELECT to_regclass('public.wallet_ricariche') IS NOT NULL AND to_regclass('public.booking_attempt_cancellations') IS NOT NULL AND to_regclass('public.booking_idempotency') IS NOT NULL AND to_regclass('public.popbus_wallet_hold') IS NULL AS baseline_ok")).rows[0].baseline_ok,true);
+  process.env.POPBUS_WALLET_ENABLED='true';
+  assert.equal((await initializePopbusWalletReadiness(c)).reason,'schema_incomplete');assert.equal(popbusWalletReady(),false);
   for(const n of ['133_popbus_wallet_hold','134_popbus_wallet_attempt','135_popbus_wallet_settlement','136_popbus_wallet_cancel_queue'])await q(readFileSync(new URL('../../migrations/'+n+'.sql',import.meta.url),'utf8'));
+  await t.test('server readiness verifies installed 133-136 and rejects a disabled guard',async()=>{
+   assert.equal((await initializePopbusWalletReadiness(c)).ready,true);assert.equal(popbusWalletReady(),true);
+   await q('ALTER TABLE public.richieste_pop_bus DISABLE TRIGGER popbus_hold_cancel_conversion');
+   assert.equal((await initializePopbusWalletReadiness(c)).reason,'schema_incomplete');assert.equal(popbusWalletReady(),false);
+   await q('ALTER TABLE public.richieste_pop_bus ENABLE TRIGGER popbus_hold_cancel_conversion');assert.equal((await initializePopbusWalletReadiness(c)).ready,true);
+   delete process.env.POPBUS_WALLET_ENABLED;assert.equal(popbusWalletReady(),false);
+  });
   await q('SET search_path TO public');
   const now=new Date(Date.now()+24*3600000),deadline=new Date(now.getTime()-6*3600000);
   const user=Number((await q("INSERT INTO utente(nome,email,tipo,password,ambiente_operativo) VALUES('Synthetic passenger',$1,'cliente','disabled','test') RETURNING id",[randomUUID()+'@example.invalid'])).rows[0].id);

@@ -412,6 +412,7 @@ export function useBookingPayment(usaWallet: boolean = false) {
         return await acceptWalletResponse(data);
       }
 
+      if(usaWallet) throw new Error('Risposta Wallet non verificata. Nessun pagamento su carta avviato.');
       if (!data.clientSecret) throw new Error("Client secret mancante dalla risposta del server");
 
       if (popbus && (typeof data.importoAutorizzato !== "number" ||

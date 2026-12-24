@@ -14,5 +14,9 @@
   {
     "rel": "feature/booking-flow/components/steps/StepPagamento.tsx",
     "baselineSha256": "f87334e9b45671413503de6330764369addf04fd6810cbe9d8c32d0a9ae2b048"
+  },
+  {
+    "rel": "feature/search/types/search.types.ts",
+    "baselineSha256": "8e1cdbaaaa59f2d006a7d6bf2ca5006e29bd03acb745817ca2b49b00216c33a4"
   }
 ]

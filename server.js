@@ -4,7 +4,7 @@ import {
 } from './services/payments/wallet-expiry.service.js';
 
 import Stripe from 'stripe';
-import { startTerritorio } from './services/popbus/v2/territorio.js';
+import { startTerritorio,expirePopbusWalletHolds } from './services/popbus/v2/territorio.js';
 import { startAccountRemovals } from './services/auth/account-removals.service.js';
 import { startCampaignWorker } from './services/notifications/campaign-worker.service.js';
 import notificationPreferences from './routes/notification-preferences.routes.js';
@@ -228,6 +228,7 @@ const startServer = async () => {
     const walletExpiryIntervalMs = 60000;
 
     let walletExpiryRunning = false;
+    let popbusWalletCursor=0;
 
     const runWalletExpiry = async () => {
 
@@ -250,6 +251,9 @@ const startServer = async () => {
 
       }finally{
 
+        // Drain already-created holds even when request creation or territory flags are off.
+        try { popbusWalletCursor=(await expirePopbusWalletHolds(pool,popbusWalletCursor)).cursor; }
+        catch(error){console.error('[POPBUS WALLET EXPIRY ERROR]',error.code??error.message);}
         walletExpiryRunning = false;
       }
     };

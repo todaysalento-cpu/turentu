@@ -1,6 +1,10 @@
 import { rileggiLivello, livelliAttivi } from '../../search/popbus-livelli.js';
 import { dynamicL1 } from '../../search/popbus-l1.js';
 import { validatePixelStops } from '../../pixel/pixel.validation.service.js';
+import { isPopbusWalletHold } from '../../payments/popbus-wallet-settlement.service.js';
+import { lockWalletUser,getWalletBalance } from '../../payments/wallet-balance.service.js';
+import { closePopbusWalletAttemptTx } from '../../payments/popbus-wallet-attempt.service.js';
+import { runTransactionWithRetry } from '../../payments/transaction-retry.service.js';
 
 // Authorizations never move to a different stop. A changed point requires a new checkout.
 export async function sameStops(client, r) {
@@ -55,6 +59,10 @@ export async function verificaTerritorio(pool,stripe,id) {
   const client=await pool.connect();
   try {
     await client.query('BEGIN');
+    // Wallet locks are acquired before request rows, matching checkout/cancellation.
+    const peek=await client.query('SELECT cliente_id,payment_intent_id FROM public.richieste_pop_bus WHERE id=$1',[id]);
+    const walletOwner=isPopbusWalletHold(peek.rows[0]?.payment_intent_id) ? Number(peek.rows[0].cliente_id) : null;
+    if(walletOwner!=null)await lockWalletUser(client,walletOwner);
     const {rows}=await client.query(`SELECT r.* FROM public.richieste_pop_bus root
       JOIN public.richieste_pop_bus r ON (root.id=r.id OR root.ar_group_id=r.ar_group_id)
       WHERE root.id=$1 ORDER BY r.id FOR UPDATE OF r`,[id]);
@@ -66,8 +74,28 @@ export async function verificaTerritorio(pool,stripe,id) {
     if (!expire) for (const r of rows) {
       if (!await sameStops(client,r)) { await client.query('ROLLBACK'); return 'in_attesa'; }
     }
+    const wallet=rows.some(r=>isPopbusWalletHold(r.payment_intent_id));
+    if(wallet){
+      if(rows.length!==1||walletOwner!==Number(rows[0].cliente_id))throw Error('POPBUS_HOLD_TERRITORIAL_IDENTITY');
+      const r=rows[0];
+      if(r.territorio_snapshot?.livello!=='L2'||r.evento_id!=null||r.ar_vincolata===true||r.ar_group_id!=null)throw Error('POPBUS_HOLD_SCOPE_INVALID');
+      await client.query('SELECT public.popbus_hold_attempt_assert($1)',[r.id]);
+      const cancel=await client.query('SELECT EXISTS(SELECT 1 FROM public.popbus_wallet_cancel_queue WHERE richiesta_id=$1) AS requested',[r.id]);
+      if(cancel.rows[0]?.requested===true){
+        await client.query('ROLLBACK');return 'annullamento_in_attesa';
+      }
+      if(expire||Date.parse(r.conferma_entro)<=Date.now()){
+        const key=await client.query('SELECT idempotency_key FROM public.booking_idempotency WHERE popbus_request_id=$1 AND cliente_id=$2',[r.id,walletOwner]);
+        if(key.rowCount!==1)throw Error('POPBUS_HOLD_ATTEMPT_MISSING');
+        await closePopbusWalletAttemptTx(client,{userId:walletOwner,key:key.rows[0].idempotency_key,reason:'expiry'});
+        await client.query('COMMIT');return 'scaduto';
+      }
+      const balance=await getWalletBalance(client,walletOwner);
+      if(balance.overdrawn)throw Error('POPBUS_HOLD_COVERAGE_INVALID');
+    }
     const intents=[];
     for (const r of rows) {
+      if(wallet)continue;
       const pi=await stripe.paymentIntents.retrieve(r.payment_intent_id);
       const cents=Math.round(Number(r.prezzo_massimo_autorizzato)*100);
       if (pi.id!==r.payment_intent_id || pi.metadata?.tipo!=='popbus' ||
@@ -80,6 +108,12 @@ export async function verificaTerritorio(pool,stripe,id) {
       intents.push(pi);
     }
     expire ||= rows.some(r=>Date.parse(r.conferma_entro)<=Date.now());
+    if(wallet&&expire){
+      const key=await client.query('SELECT idempotency_key FROM public.booking_idempotency WHERE popbus_request_id=$1 AND cliente_id=$2',[rows[0].id,walletOwner]);
+      if(key.rowCount!==1)throw Error('POPBUS_HOLD_ATTEMPT_MISSING');
+      await closePopbusWalletAttemptTx(client,{userId:walletOwner,key:key.rows[0].idempotency_key,reason:'expiry'});
+      await client.query('COMMIT');return 'scaduto';
+    }
     if (expire) {
       for (const pi of intents) if (pi.status!=='canceled') {
         const canceled=await stripe.paymentIntents.cancel(pi.id,{}, {idempotencyKey:'territorio-expire-'+pi.id});
@@ -101,11 +135,34 @@ export async function verificaTerritorio(pool,stripe,id) {
       const bad=await client.query('SELECT 1 FROM public.richieste_pop_bus r WHERE id=ANY($1::bigint[]) AND NOT public.popbus_punti_operativi(r)',[rows.map(r=>r.id)]);
       if (bad.rows.length) { await client.query('ROLLBACK'); return 'in_attesa'; }
     }
+    if(wallet)await client.query('SELECT public.popbus_hold_attempt_assert($1)',[rows[0].id]);
     await client.query('COMMIT'); return status;
   } catch(e) { await client.query('ROLLBACK'); throw e; }
   finally {client.release();}
 }
 
+// Closed/offline flag does not prevent release of an already-created wallet hold.
+// No query of new tables until a distinct marker is found; legacy schema remains compatible.
+export async function expirePopbusWalletHolds(pool,cursor=0){
+  const {rows}=await pool.query(`SELECT id,cliente_id FROM public.richieste_pop_bus
+    WHERE payment_intent_id LIKE 'popbus_hold:%' AND stato='in_attesa' AND corsa_id IS NULL AND id>$1 ORDER BY id LIMIT 100`,[cursor]);
+  let released=0;
+  for(const r of rows){
+    try{
+      const result=await runTransactionWithRetry(pool,async client=>{
+        const found=await client.query(`SELECT b.idempotency_key, r.conferma_entro<=clock_timestamp() AS elapsed,
+         EXISTS(SELECT 1 FROM public.popbus_wallet_cancel_queue cq WHERE cq.richiesta_id=r.id) AS cancellation_requested
+         FROM public.booking_idempotency b JOIN public.richieste_pop_bus r ON r.id=b.popbus_request_id
+         WHERE r.id=$1 AND r.cliente_id=$2 AND r.stato='in_attesa' AND r.corsa_id IS NULL`,[r.id,r.cliente_id]);
+        if(found.rowCount!==1)return null;
+        const x=found.rows[0];if(!x.elapsed&&!x.cancellation_requested)return null;
+        return closePopbusWalletAttemptTx(client,{userId:Number(r.cliente_id),key:x.idempotency_key,reason:x.cancellation_requested?'cancel':'expiry'});
+      });
+      if(result?.stato==='credito_rilasciato')released++;
+    }catch{console.warn('[POPBUS WALLET] Rilascio da riprovare');}
+  }
+  return {cursor:rows.length===100?rows.at(-1).id:0,released};
+}
 export function startTerritorio(pool,stripe) {
   let running=false, cursor=0;
   async function tick(){

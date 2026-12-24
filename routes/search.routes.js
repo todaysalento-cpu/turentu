@@ -5,6 +5,8 @@ import { performance } from "node:perf_hooks";
 // Importazione standard: se nel file di servizio usi 'export async function cercaSlotUltra'
 import { cercaSlotUltra } from "../services/search/search.service.js";
 import { catalogoBookingEnabled } from "../services/search/search-catalogo-territoriale.service.js";
+import {popbusWalletReady,isL2WalletQuote} from "../services/payments/popbus-wallet-rollout.js";
+import {launchEnabled} from "../services/production-guard/commercial-launch.service.js";
 
 import { coordinatePolo, suggerimentiPoli } from "../services/search/search-poli-pubblici.service.js";
 
@@ -170,7 +172,10 @@ router.post("/", async (req, res) => {
         } })
       };
     });
-    return res.json(risultatiPubblici);
+    // Never advertise a client capability before backend lifecycle is certified.
+    const walletReady=popbusWalletReady()&&launchEnabled('WALLET_BOOKING_ENABLED')&&launchEnabled('POPBUS_BOOKING_ENABLED');
+    return res.json(risultatiPubblici.map(item=>walletReady&&isL2WalletQuote(item)
+      ? {...item,wallet_popbus_eligible:true} : item));
 
   } catch (err) {
     console.error("❌ CRITICAL SEARCH ERROR:", err.code ?? err.name);

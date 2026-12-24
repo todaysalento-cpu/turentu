@@ -12,6 +12,7 @@ import { preflightTransazionaleAR } from './popbus-ar-transaction-preflight.serv
 import { verificaIdentitaOfferteAR } from './popbus-ar-fase5e-identity-guard.js';
 import { assegnaConducente } from '../../conducenti/assegnazioni.service.js';
 import { assertConfirmationOpen } from './confirmation-deadline.js';
+import { isPopbusWalletHold,inspectPopbusHoldAuthorizationTx,bindPopbusHoldPaymentTx } from '../../payments/popbus-wallet-settlement.service.js';
 import Stripe from 'stripe';
 import polyline from 'polyline';
 import * as turf from '@turf/turf';
@@ -19,6 +20,11 @@ import * as turf from '@turf/turf';
 export async function verificaPagamento(client, r, importo = Number(r.prezzo)) {
   assertConfirmationOpen(r);
   const ref = r.payment_intent_id;
+  if(isPopbusWalletHold(ref)){
+    const authorization=await inspectPopbusHoldAuthorizationTx(client,{
+      requestId:r.id,userId:Number(r.cliente_id),amountCents:Math.round(Number(importo)*100)});
+    return authorization.status;
+  }
   if (r.prezzo_massimo_autorizzato != null &&
       (!Number.isFinite(importo) || importo < Number(r.prezzo) ||
        importo > Number(r.prezzo_massimo_autorizzato) || ref?.startsWith('wallet_'))) {
@@ -805,6 +811,11 @@ async function convertiAttivazioneInterna(client, offertaId, autistaId, sceltaCo
       ]
     );
 
+    if(isPopbusWalletHold(r.payment_intent_id)){
+      await bindPopbusHoldPaymentTx(client,{requestId:r.id,userId:Number(r.cliente_id),bookingId:ps[0].id,
+        rideId:corsa.id,amountCents:Math.round(Number(importiDefinitivi.get(r.id))*100)});
+      continue;
+    }
     await client.query(
       `
       INSERT INTO pagamenti (

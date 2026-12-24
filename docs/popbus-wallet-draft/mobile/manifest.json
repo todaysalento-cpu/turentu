@@ -1,0 +1,18 @@
+[
+  {
+    "rel": "feature/booking-flow/service/booking.service.ts",
+    "baselineSha256": "2d02501ea85e5bea33a20a0d84bbf2e2ae921fa25cf5df8283a7113dda889b1b"
+  },
+  {
+    "rel": "feature/booking-flow/hooks/useBookingPayment.ts",
+    "baselineSha256": "73fe7de32e003bd83b67a8537aef953554847e64aacbdd686429e4d522083fe9"
+  },
+  {
+    "rel": "feature/booking-flow/hooks/payment-success-copy.ts",
+    "baselineSha256": "96ae3c2d5cee0ca1a7f27b4517dd6e55cf67b27388ef3ad8d4dfb9a1fd1b5312"
+  },
+  {
+    "rel": "feature/booking-flow/components/steps/StepPagamento.tsx",
+    "baselineSha256": "f87334e9b45671413503de6330764369addf04fd6810cbe9d8c32d0a9ae2b048"
+  }
+]

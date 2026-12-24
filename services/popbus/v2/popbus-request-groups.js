@@ -56,7 +56,7 @@ export function indicizzaGruppiEquivalenti(contexts, fermate, registro, maggiora
     const key = JSON.stringify([
       opportunita.get(id), r.start_node_id, r.end_node_id, r.start_datetime, r.posti_richiesti,
       r.prezzo, r.prezzo_massimo_autorizzato ?? null, r.classe ?? null,
-      r.conferma_entro ?? null, r.payment_intent_id.startsWith('wallet_'),
+      r.conferma_entro ?? null, (r.payment_intent_id.startsWith('popbus_hold:')?'hold':r.payment_intent_id.startsWith('wallet_')?'legacy_wallet':'stripe'),
       blocchiEconomici.get(id),
       ...qualitaRichiesta.map(k => r[k] ?? null),
       firmaFermate(stops.salita), firmaFermate(stops.discesa)

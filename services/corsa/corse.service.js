@@ -1,5 +1,6 @@
 import { contabilizzaPagamento } from '../payments/contabilizzazione.service.js';
 import { inspectPrivateWalletSettlementTx } from '../payments/wallet-settlement-guard.service.js';
+import { inspectPopbusHoldAtEndTx,capturePopbusHoldAtEndTx } from '../payments/popbus-wallet-settlement.service.js';
 import { lockCommercialVehicle } from '../production-guard/production-guard.repository.js';
 import { pool } from '../../db/db.js';
 import Stripe from 'stripe';
@@ -267,6 +268,7 @@ export async function toggleCorsa(corsa_id, action, utenteId) {
         `SELECT
           p.id AS pagamento_id,
           p.stripe_payment_intent,
+          to_jsonb(p)->>'popbus_wallet_request_id' AS popbus_wallet_request_id,
           p.prenotazione_id,
           p.importo AS importo_db,
           pr.prezzo_riempimento_concordato,
@@ -302,7 +304,8 @@ export async function toggleCorsa(corsa_id, action, utenteId) {
       const coperturaRes = await client.query(
         `SELECT pr.id AS prenotazione_id, pr.prezzo_totale,
                 p.id AS pagamento_id, p.stato AS stato_pagamento,
-                p.stripe_payment_intent, p.importo AS importo_pagato
+                p.stripe_payment_intent, p.importo AS importo_pagato,
+                to_jsonb(p)->>'popbus_wallet_request_id' AS popbus_wallet_request_id
          FROM public.prenotazioni pr
          LEFT JOIN public.pagamenti p
            ON p.prenotazione_id = pr.id AND p.corsa_id = pr.corsa_id
@@ -315,9 +318,16 @@ export async function toggleCorsa(corsa_id, action, utenteId) {
       }
       // PRODUCTION_WALLET_SETTLEMENT_INTEGRATION_V1
       const walletSettlements = new Map();
+      const popbusHoldSettlements = new Map();
 
       for (const record of coperturaRes.rows) {
 
+        if(record.popbus_wallet_request_id!=null){
+          if(modelloA||record.stripe_payment_intent!=null)throw Error('POPBUS_HOLD_PAYMENT_METHOD_CONFLICT');
+          const inspection=await inspectPopbusHoldAtEndTx(client,{paymentId:record.pagamento_id,rideId:corsa_id});
+          popbusHoldSettlements.set(String(record.pagamento_id),inspection);
+          continue;
+        }
         if (!String(record.stripe_payment_intent || '').startsWith('wallet_')) {
           continue;
         }
@@ -350,7 +360,7 @@ export async function toggleCorsa(corsa_id, action, utenteId) {
         if (!['autorizzazione', 'pagato'].includes(record.stato_pagamento)) {
           throw new Error(`Prenotazione ${id}: stato pagamento non ammesso '${record.stato_pagamento}'`);
         }
-        if (!record.stripe_payment_intent) {
+        if (!record.stripe_payment_intent && record.popbus_wallet_request_id==null) {
           throw new Error(`Prenotazione ${id}: identificativo pagamento mancante`);
         }
         // Un pagamento già contabilizzato non viene mai catturato nuovamente.
@@ -451,6 +461,12 @@ export async function toggleCorsa(corsa_id, action, utenteId) {
       const plans = [];
 
       for (const pren of prenRes.rows) {
+        if(pren.popbus_wallet_request_id!=null){
+          const inspection=popbusHoldSettlements.get(String(pren.pagamento_id));
+          if(!inspection||inspection.alreadyCaptured)throw Error('POPBUS_HOLD_PREFLIGHT_REQUIRED');
+          plans.push({pren,popbusHold:true,amountInCents:inspection.amountCents,importoFinale:inspection.amountCents/100});
+          continue;
+        }
         if (!pren.stripe_payment_intent) {
           throw new Error(
             `Pagamento ${pren.pagamento_id}: PaymentIntent mancante; cattura bloccata`
@@ -626,6 +642,11 @@ export async function toggleCorsa(corsa_id, action, utenteId) {
       for (const plan of plans) {
         const { pren, amountInCents, importoFinale } = plan;
 
+        if(plan.popbusHold){
+          const captured=await capturePopbusHoldAtEndTx(client,{paymentId:pren.pagamento_id,rideId:corsa_id});
+          if(captured.amountCents!==amountInCents)throw Error('POPBUS_HOLD_CAPTURE_MISMATCH');
+          continue;
+        }
         if (plan.wallet) {
           const updated = await client.query(
             `UPDATE public.pagamenti

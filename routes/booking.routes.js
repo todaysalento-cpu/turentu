@@ -36,10 +36,18 @@ import { driverRequestCopy, clientRequestCreatedCopy } from '../services/notific
 import { isPopbusSlot, validatePixelStops } from '../services/pixel/pixel.validation.service.js'; 
 
 import { resolveConfirmationDeadline } from '../services/popbus/v2/confirmation-deadline.js';
+import { popbusWalletReady,isL2WalletQuote } from '../services/payments/popbus-wallet-rollout.js';
+import { claimPopbusWalletAttemptTx,completePopbusWalletAttemptTx,inspectPopbusWalletAttempt,closePopbusWalletAttemptTx } from '../services/payments/popbus-wallet-attempt.service.js';
+import { popbusHoldReference } from '../services/payments/popbus-wallet-hold.service.js';
 
 const router = express.Router();
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY, { apiVersion: '2022-11-15' });
 const sanitizedRequestedType = type => (type === 'condivisa' || type === 'riempimento') ? type : 'privata';
+async function isPopbusWalletAttempt(client,userId,key){
+  const validKey=validateBookingIdempotencyKey(key);
+  const x=await client.query('SELECT payment_method FROM public.booking_idempotency WHERE cliente_id=$1 AND idempotency_key=$2',[userId,validKey]);
+  return x.rowCount===1&&x.rows[0].payment_method==='wallet_popbus';
+}
 
 // Punti desiderati: non sostituiscono mai le coordinate usate per il ricalcolo della quotazione.
 function puntoDesiderato(raw, fallback, nome) {
@@ -78,13 +86,11 @@ router.get(
 
       client = await pool.connect();
 
-      const result = await inspectBookingPaymentStatus(
-        client,
-        {
-          userId:req.user.id,
-          key:req.params.idempotencyKey
-        }
-      );
+      const userId=req.user.id,key=req.params.idempotencyKey;
+      const result=await isPopbusWalletAttempt(client,userId,key)
+        ? await inspectPopbusWalletAttempt(client,{userId,key})
+        : await inspectBookingPaymentStatus(client,{userId,key});
+      if(!result)throw Error('BOOKING_STATUS_RECONCILIATION_REQUIRED');
 
       return res.json(result);
 
@@ -152,12 +158,11 @@ router.post(
         "SET LOCAL statement_timeout='10000ms'"
       );
 
-      const result = await cancelBookingAttemptTx(
-        client,{
-          userId:req.user.id,
-          key
-        }
-      );
+      // Serialize method lookup with new/legacy checkout before deciding how to close.
+      await lockWalletUser(client,req.user.id);
+      const result=await isPopbusWalletAttempt(client,req.user.id,key)
+        ? await closePopbusWalletAttemptTx(client,{userId:req.user.id,key,reason:'cancel'})
+        : await cancelBookingAttemptTx(client,{userId:req.user.id,key});
 
       commitStarted=true;
 
@@ -211,8 +216,12 @@ router.post(
         });
       }
 
+      if(error.code === 'POPBUS_CONFIRMED_CANCELLATION_REQUIRES_COMMERCIAL_FLOW'){
+        return res.status(409).json({code:error.code,error:'La corsa PopBus e gia confermata. La chiusura del tentativo non annulla la prenotazione; il credito resta riservato.'});
+      }
+
       if(
-        ['55P03','40P01','40001'].includes(error.code)
+        ['55P03','40P01','40001','POPBUS_HOLD_OFFER_BUSY'].includes(error.code)
       ){
 
         res.set('Retry-After','5');
@@ -253,6 +262,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
   let committed=false;
   let walletKey=null;
   let walletRequest=false;
+  let walletPopbus=false;
   let commitStarted=false;
   let discardClient=false;
 
@@ -272,6 +282,8 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
     }
 
     walletRequest = usaWallet === true;
+    walletPopbus = walletRequest && String(slots?.[0]?.id ?? "").startsWith("virtual_pop_catalogo_");
+    if(walletPopbus && !popbusWalletReady()) throw Object.assign(new Error("Wallet non disponibile per questo servizio"),{status:409,code:"WALLET_SERVICE_UNSUPPORTED"});
 
     if(!walletRequest){
       assertLaunchEnabled('STRIPE_BOOKING_ENABLED');
@@ -319,6 +331,26 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
         );
       }
 
+      if(walletPopbus) {
+        const claim=await claimPopbusWalletAttemptTx(client,{userId:req.user.id,key:walletKey,body:req.body});
+        requestId=claim.record.request_id;
+        if(!claim.replay){
+          assertLaunchEnabled('WALLET_BOOKING_ENABLED');
+          assertLaunchEnabled('POPBUS_BOOKING_ENABLED');
+        } else {
+          const status=await inspectPopbusWalletAttempt(client,{userId:req.user.id,key:walletKey});
+          if(!status||status.stato!=='credito_riservato') return res.status(409).json({error:'La richiesta originale non e piu attiva',code:'BOOKING_IDEMPOTENCY_REQUEST_CLOSED'});
+          const previous=await client.query('SELECT * FROM public.richieste_pop_bus WHERE id=$1 AND cliente_id=$2 AND request_id=$3',
+            [claim.record.popbus_request_id,req.user.id,requestId]);
+          if(previous.rowCount!==1)throw Error('POPBUS_ATTEMPT_RECONCILIATION_REQUIRED');
+          commitStarted=true;
+          const replayCommit=await client.query('COMMIT');
+          if(replayCommit.command!=='COMMIT')throw Error('BOOKING_COMMIT_REJECTED');
+          committed=true; transaction=false;
+          return res.json({importoAutorizzato:status.importoRiservato,creditoRiservato:true,pagatoConWallet:false,clientSecret:null,
+            pending:previous.rows,requestId,idempotentReplay:true,confermata:false});
+        }
+      } else {
       const claim = await claimBookingIdempotencyTx(
         client,{
           userId:req.user.id,
@@ -413,6 +445,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
           idempotentReplay:true
         });
       }
+      }
     }
 
 
@@ -495,16 +528,22 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
     }
     // La quotazione fresca prevale su tutti i campi operativi forniti dal client.
     // Nessun ID di fermata o nodo territoriale viene accettato dal client.
+    if(walletPopbus && (!isL2WalletQuote(quotation)||eventoId!=null||req.body.punti_da_confermare!==true)) {
+      throw Object.assign(new Error('Wallet PopBus non disponibile per questa quotazione'),{status:409,code:'WALLET_SERVICE_UNSUPPORTED'});
+    }
     const prezzoConcordato = Math.round(Number(prezzoQuotato) * 100) / 100;
     const massimoPopbus = isPopbusSlot(quotation) ? quotation.prezzo_massimo_popbus : null;
     if ((massimoPopbus != null || req.body.prezzo_massimo_popbus != null) &&
         (typeof req.body.prezzo_massimo_popbus !== 'number' || req.body.prezzo_massimo_popbus !== massimoPopbus)) {
       return res.status(409).json({ error: 'Il tetto PopBus è cambiato: ripeti la ricerca e autorizza il nuovo importo' });
     }
-    if (massimoPopbus > prezzoConcordato && usaWallet) {
+    if (massimoPopbus > prezzoConcordato && usaWallet && !walletPopbus) {
       return res.status(409).json({ error: 'Per il tetto PopBus è richiesta una preautorizzazione su carta' });
     }
-    const importoAutorizzato = prezzoConcordato;
+    const walletCeiling=massimoPopbus??prezzoConcordato;
+    if(walletPopbus&&(!Number.isFinite(walletCeiling)||walletCeiling<prezzoConcordato||req.body.wallet_popbus_max!==walletCeiling))
+      throw Object.assign(new Error('Conferma esplicitamente il massimo riservato sul Wallet'),{status:409,code:'POPBUS_WALLET_CEILING_REQUIRED'});
+    const importoAutorizzato = walletPopbus?walletCeiling:prezzoConcordato;
     const slot = { ...quotation, start_datetime: when, posti_richiesti: count };
     const popbusDeadline = isPopbusSlot(slot) ? resolveConfirmationDeadline(slot.start_datetime, req.body.scadenza_conferma_ore ?? 24) : null;
     // Non permettere che il tipo dichiarato dal client cambi il tipo della quotazione.
@@ -553,7 +592,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
       }
     }
     if (pixelValidated?.stato_territoriale && pixelValidated.stato_territoriale !== 'validato' &&
-        (usaWallet || req.body.punti_da_confermare !== true)) {
+        ((usaWallet && !walletPopbus) || req.body.punti_da_confermare !== true)) {
       throw Object.assign(new Error('Conferma i punti provvisori e usa la preautorizzazione su carta'), {status:409});
     }
     if (pixelValidated) await rejectDuplicate(client, req.user.id, pixelValidated, when, count);
@@ -576,7 +615,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
 
     // ================= CONTROLLO E GESTIONE WALLET =================
      // PRODUCTION_WALLET_EXPLICIT_PAYMENT_V1
-     if (usaWallet && (
+     if (usaWallet && !walletPopbus && (
        sanitizedType !== 'privata' ||
        quotation.tipo !== 'privata' ||
        isPopbusSlot(quotation) ||
@@ -590,7 +629,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
          }
        );
      }
-    if (usaWallet) {
+    if (usaWallet && !walletPopbus) {
       // WALLET_GLOBAL_GUARD_V1897
       await lockWalletUser(client,clienteId);
       const walletBalance = await getWalletBalance(client,clienteId);
@@ -616,7 +655,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
 
 
 
-    if (usaWallet && !pagatoConWallet) {
+    if (usaWallet && !pagatoConWallet && !walletPopbus) {
        throw Object.assign(
          new Error('Pagamento Wallet non completato'),
          {
@@ -626,7 +665,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
        );
      }
 
-     if (!pagatoConWallet) {
+     if (!pagatoConWallet && !walletPopbus) {
       console.log(`💳 [PAYMENT:${requestId}] Creazione Stripe PaymentIntent per importo: €${prezzo}`);
       paymentIntent = await stripe.paymentIntents.create({
         amount: Math.round(importoAutorizzato * 100),
@@ -714,7 +753,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
           puntiCatalogo?.salita.nome ?? raccolta?.nome ?? origineAddress,
           puntiCatalogo?.discesa.nome ?? destinazioneAddress,
           prezzoConcordato,
-          pagatoConWallet ? `wallet_${requestId}` : paymentIntent.id,
+          walletPopbus ? popbusHoldReference(requestId) : pagatoConWallet ? `wallet_${requestId}` : paymentIntent.id,
           requestId,
           pixelValidated.origine_nodo_territoriale_id,
           pixelValidated.destinazione_nodo_territoriale_id,
@@ -880,6 +919,10 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
     pendingRows.push(savedRow);
     console.log(`📝 [PAYMENT:${requestId}] Record inserito correttamente: ${savedRow.id}`);
 
+    if(walletPopbus){
+      if(!walletKey||!isPopBus||pendingRows.length!==1)throw Error('POPBUS_ATTEMPT_INVALID_STATE');
+      await completePopbusWalletAttemptTx(client,{userId:clienteId,key:walletKey,requestId:savedRow.id,requestToken:requestId});
+    }
     if(pagatoConWallet) {
 
       if(!walletKey || isPopBus || pendingRows.length !== 1) {
@@ -948,7 +991,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
     try {
       await notifyUser(Number(clienteId), {
         type: 'REQUEST_CREATED',
-        ...clientRequestCreatedCopy(savedRow, { popbus: isPopBus, paidWithWallet: pagatoConWallet }),
+        ...(walletPopbus ? {title:"Richiesta PopBus inviata",message:"Credito riservato. Nessun addebito definitivo prima della fine della corsa."} : clientRequestCreatedCopy(savedRow, { popbus: isPopBus, paidWithWallet: pagatoConWallet })),
         role: 'cliente',
         data: { requestId, rowId: savedRow.id, type: sanitizedType, start_datetime: slot.start_datetime }
       });
@@ -964,7 +1007,8 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
       ...(isPopBus && { stato: savedRow.stato, stato_territoriale: savedRow.stato_territoriale, confermata: false }),
       importoAutorizzato,
       pagatoConWallet, 
-      clientSecret: pagatoConWallet ? null : paymentIntent.client_secret, 
+      ...(walletPopbus && {creditoRiservato:true}),
+      clientSecret: pagatoConWallet || walletPopbus ? null : paymentIntent.client_secret,
       pending: pendingRows, 
       requestId 
     });

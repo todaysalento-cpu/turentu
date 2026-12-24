@@ -1,4 +1,5 @@
 import { nodiDomanda } from './popbus-nodi-domanda.js';
+import { cercaL2Dinamico, l2DynamicEnabled } from './popbus-l2-dynamic.service.js';
 import { classePercorrenza, QUALITA_PERCORRENZA } from '../popbus/v2/model.js';
 import { getDurataDistanza } from '../../utils/maps.util.js';
 
@@ -18,7 +19,7 @@ const sql=`SELECT a.livello,a.origine,b.destinazione,
  WHERE a.ruolo='origine' AND b.ruolo='destinazione' AND a.livello=$1
  AND a.evento_id IS NOT DISTINCT FROM $2::bigint AND b.evento_id IS NOT DISTINCT FROM $3::bigint`;
 
-export async function cercaLivelli({pool,origine,destinazione,distanzaKm,partenza,eventoId=null,verso='andata',route=getDurataDistanza}) {
+export async function cercaLivelli({pool,origine,destinazione,distanzaKm,durataMs,partenza,eventoId=null,verso='andata',route=getDurataDistanza}) {
   const livello=livelloPerKm(distanzaKm);
   if (!(Date.parse(partenza)>Date.now()+6*3600000)) return [];
   if (!livelliAttivi() || !livello || !['andata','ritorno'].includes(verso)) return [];
@@ -28,7 +29,8 @@ export async function cercaLivelli({pool,origine,destinazione,distanzaKm,partenz
     ORDER BY a.verificata DESC,b.verificata DESC,a.origine,b.destinazione LIMIT 8`,
     [livello,verso==='ritorno'?eventoId:null,verso==='andata'?eventoId:null,
      origine.lon,origine.lat,destinazione.lon,destinazione.lat]);
-  if (!rows.length && !process.env.POPBUS_L1_PAIRS?.trim() &&
+  const dynamic = livello==='L2' && eventoId==null && l2DynamicEnabled();
+  if (!dynamic && !rows.length && !process.env.POPBUS_L1_PAIRS?.trim() &&
       [origine.lon,origine.lat,destinazione.lon,destinazione.lat].every(Number.isFinite)) {
     rows.push(...await nodiDomanda(pool,livello,eventoId,verso,
       [origine.lon,origine.lat,destinazione.lon,destinazione.lat]));
@@ -49,6 +51,7 @@ export async function cercaLivelli({pool,origine,destinazione,distanzaKm,partenz
     pairs.push({salita,discesa,livello,stato_territoriale:'provvisorio',distanza_tratta_km:bus.distanzaKm,
       durata_tratta_minuti:bus.durataMs/60000,durata_totale_minuti:(access.durataMs+bus.durataMs+exit.durataMs)/60000});
   }
+  if (!pairs.length && dynamic) return cercaL2Dinamico({pool,origine,destinazione,distanzaKm,durataMs,partenza,eventoId,route});
   return pairs;
 }
 

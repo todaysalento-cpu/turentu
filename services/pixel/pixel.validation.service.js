@@ -1,4 +1,5 @@
 import { rileggiDomanda, rileggiLivello, livelliAttivi } from '../search/popbus-livelli.js';
+import { rileggiL2Dinamico } from '../search/popbus-l2-dynamic.service.js';
 // Turentu POPBUS + PIXEL — validazione server-side condivisa (Stripe / wallet).
 // Usare ESCLUSIVAMENTE il client pg della transazione corrente (BEGIN ... COMMIT/ROLLBACK).
 // I nodi territoriali e l'eventuale punto di raccolta provengono dal preventivo server.
@@ -57,14 +58,21 @@ export async function validatePixelStops(client, slot, quotation = null) {
   );
   const origin = result.rows.find(row => String(row.id) === originNode);
   const destination = result.rows.find(row => String(row.id) === destNode);
-  if (!origin || !destination || origin.attivo !== true || destination.attivo !== true) {
+  // L2 dinamica conserva la domanda anche su nodi ISTAT non operativi.
+  // Il reader dedicato verifica nuovamente territorio e identita dei punti;
+  // non rimette mai la richiesta in stato validato.
+  const domandaL2=quotation.livello_popbus==='L2' &&
+    quotation.fermate_pixel_popbus?.salita?.l2_dinamica===true &&
+    quotation.fermate_pixel_popbus?.discesa?.l2_dinamica===true;
+  if (!origin || !destination || (!domandaL2 && (origin.attivo !== true || destination.attivo !== true))) {
     throw pixelError('PIXEL: nodi territoriali non esistenti o inattivi', 409);
   }
   if (quotation.livello_popbus) {
     const livello=quotation.livello_popbus;
     const pair=quotation.fermate_pixel_popbus;
     const readPair=pair?.salita?.riferimento_nodo===true ? rileggiDomanda : rileggiLivello;
-    const fresh=await readPair(client,livello,originNode,destNode,quotation.evento_id??null,quotation.evento_tratta);
+    const fresh=domandaL2 ? await rileggiL2Dinamico(client,quotation) :
+      await readPair(client,livello,originNode,destNode,quotation.evento_id??null,quotation.evento_tratta);
     if (!livelliAttivi() || !fresh || !['salita','discesa'].every(k=>
         ['nome','lat','lon','fermata_id','verificata','nodo_territoriale_id','riferimento_nodo'].every(f=>fresh[k][f]===pair?.[k]?.[f]))) {
       throw pixelError('Punti cambiati, ripeti la ricerca',409);

@@ -64,7 +64,7 @@ test('ricerca L2: due candidate senza associazione, restano provvisorie',async()
   const mutated=structuredClone(q);mutated.fermate_pixel_popbus.salita.lat+=0.0001;
   await assert.rejects(validatePixelStops(db,mutated,mutated),/Punti cambiati/);
 });
-test('bacino L2: Maglie simulata a 8 km, massimo 15 minuti per lato',async()=>{
+test('bacino L2: Maglie oltre 15 minuti e alternativa oltre 15 km',async()=>{
   const maglie={lat:start.lat+0.075,lon:start.lon};
   const tooFar={lat:start.lat+0.16,lon:start.lon};
   await db.exec(`
@@ -75,7 +75,7 @@ test('bacino L2: Maglie simulata a 8 km, massimo 15 minuti per lato',async()=>{
   `);
   const simulate=ms=>async(a,b)=>{
     if(eq(a,start)&&eq(b,maglie))return {distanzaKm:10.3,durataMs:ms};
-    if(eq(a,start)&&eq(b,tooFar))return {distanzaKm:1,durataMs:60000}; // comunque fuori raggio
+    if(eq(a,start)&&eq(b,tooFar))return {distanzaKm:18,durataMs:25*60000};
     return route(a,b);
   };
   try{
@@ -86,7 +86,12 @@ test('bacino L2: Maglie simulata a 8 km, massimo 15 minuti per lato',async()=>{
     const [atLimit]=await cercaLivelli({...params,route:simulate(15*60000)});
     assert.equal(atLimit.salita.fermata_id,'700');
     const [late]=await cercaLivelli({...params,route:simulate(15*60000+1)});
-    assert.equal(late.salita.fermata_id,null);assert.equal(late.discesa.fermata_id,'535');
+    assert.equal(late.salita.fermata_id,'700');assert.equal(late.discesa.fermata_id,'535');
+    assert.ok(late.accesso_salita_minuti>15);
+    await db.exec("INSERT INTO pixel_fermate_fonti VALUES(700,'non_ammessa')");
+    const [far]=await cercaLivelli({...params,route:simulate(15*60000+1)});
+    assert.equal(far.salita.fermata_id,'701');assert.ok(await rileggiL2Dinamico(db,quote(far)));
+    await db.exec('DELETE FROM pixel_fermate_fonti WHERE fermata_id=700');
     // Una coppia L2 associata ha lo stesso bacino maggiorato.
     await db.exec(`
       INSERT INTO popbus_lati_livello VALUES
@@ -96,7 +101,7 @@ test('bacino L2: Maglie simulata a 8 km, massimo 15 minuti per lato',async()=>{
     const [associated]=await cercaLivelli({...params,route:simulate(14*60000)});
     assert.equal(associated.salita.fermata_id,'700');assert.equal(associated.l2_dinamica,undefined);
     const [over]=await cercaLivelli({...params,route:simulate(15*60000+1)});
-    assert.equal(over.salita.fermata_id,null);
+    assert.equal(over.salita.fermata_id,'700');
     // Fuori dal nuovo perimetro (flag spenta), la stessa coppia non e' inclusa.
     process.env.POPBUS_PUGLIA_DOMANDA='0';
     assert.deepEqual(await cercaLivelli({...params,route:simulate(14*60000)}),[]);
@@ -116,7 +121,7 @@ test('L2: scelta ordinata per tempo di accesso stradale',async()=>{
   try{
     const p=await cercaLivelli({...params,route:simulate});
     assert.equal(p[0].salita.fermata_id,'702');assert.equal(p[0].accesso_salita_minuti,8);
-    assert.equal(p[1].salita.fermata_id,'421');assert.equal(p[1].accesso_salita_minuti,13);
+    assert.equal(p.length,1);
   }finally{await db.exec('DELETE FROM pixel_fermate WHERE id=702');}
 });
 test('esclusione direzionale: non propone la fermata esclusa, conserva la domanda',async()=>{

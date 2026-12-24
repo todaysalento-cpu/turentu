@@ -1,5 +1,5 @@
 import { nodiDomanda } from './popbus-nodi-domanda.js';
-import { cercaL2Dinamico, l2DynamicEnabled, L2_COLLECTION_RADIUS_METERS, L2_COLLECTION_ACCESS_MS } from './popbus-l2-dynamic.service.js';
+import { cercaL2Dinamico, l2DynamicEnabled, l2SearchRadius, L2_COLLECTION_ACCESS_MS } from './popbus-l2-dynamic.service.js';
 import { classePercorrenza, QUALITA_PERCORRENZA } from '../popbus/v2/model.js';
 import { getDurataDistanza } from '../../utils/maps.util.js';
 
@@ -24,7 +24,15 @@ export async function cercaLivelli({pool,origine,destinazione,distanzaKm,durataM
   if (!(Date.parse(partenza)>Date.now()+6*3600000)) return [];
   if (!livelliAttivi() || !livello || !['andata','ritorno'].includes(verso)) return [];
   const dynamic = livello==='L2' && eventoId==null && l2DynamicEnabled();
-  const radius = dynamic ? L2_COLLECTION_RADIUS_METERS : 1500;
+  const radius = dynamic ? l2SearchRadius(distanzaKm) : 1500;
+  if (dynamic) {
+    const source=route, cache=new Map();
+    route=(a,b)=>{
+      const key=[a.lat,a.lon,b.lat,b.lon].join(',');
+      if(!cache.has(key))cache.set(key,Promise.resolve().then(()=>source(a,b)).catch(()=>null));
+      return cache.get(key);
+    };
+  }
   const maxAccess = dynamic ? L2_COLLECTION_ACCESS_MS : 720000;
   const {rows}=await pool.query(sql+`
     AND ST_DWithin(a.punto,ST_SetSRID(ST_Point($4,$5),4326)::geography,$8::float8)
@@ -58,13 +66,15 @@ export async function cercaLivelli({pool,origine,destinazione,distanzaKm,durataM
       ...(dynamic && {accesso_salita_minuti:access.durataMs/60000,accesso_discesa_minuti:exit.durataMs/60000}),
       durata_tratta_minuti:bus.durataMs/60000,durata_totale_minuti:(access.durataMs+bus.durataMs+exit.durataMs)/60000});
   }
-  if (dynamic && !pairs.some(p=>p.salita.fermata_id && p.discesa.fermata_id)) {
+  if(dynamic) {
     const discovered=await cercaL2Dinamico({pool,origine,destinazione,distanzaKm,durataMs,partenza,eventoId,route});
-    if(discovered.some(p=>p.salita.fermata_id || p.discesa.fermata_id) || !pairs.length)return discovered;
+    const count=p=>Number(!!p.salita.fermata_id)+Number(!!p.discesa.fermata_id);
+    const confirmed=p=>Number(p.salita.verificata===true)+Number(p.discesa.verificata===true);
+    return [...pairs,...discovered].sort((a,b)=>count(b)-count(a) ||
+      a.accesso_salita_minuti+a.accesso_discesa_minuti-b.accesso_salita_minuti-b.accesso_discesa_minuti ||
+      confirmed(b)-confirmed(a) || a.durata_totale_minuti-b.durata_totale_minuti).slice(0,1);
   }
-  return dynamic ? pairs.sort((a,b)=>
-    a.accesso_salita_minuti+a.accesso_discesa_minuti-b.accesso_salita_minuti-b.accesso_discesa_minuti ||
-    a.durata_totale_minuti-b.durata_totale_minuti) : pairs;
+  return pairs;
 }
 
 export async function rileggiLivello(client,livello,a,b,event,verso){

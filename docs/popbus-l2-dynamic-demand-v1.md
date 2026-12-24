@@ -25,3 +25,7 @@ Collaudo sui dati reali in transazione READ ONLY e routing API Turentu:
 - Test cumulativi `node --test services/search/popbus-l2-dynamic.test.mjs`: 10/10 PASS (inclusi 15 min esatti, oltre 15 min, fuori 15 km, ordinamento accessi e checkout simulato).
 - Collaudo sui dati reali in sola lettura: San Cassiano–Brindisi centro, Maglie #464 → candidata Brindisi #535, accesso 13,65 min, uscita 4,83 min, deviazione 13,53%; San Cassiano–BDS, stessa coppia, accesso 13,65 min e uscita 3,41 min, deviazione 2,74%. Rilettura identica. Tutti punti ancora provvisori.
 - Nessuna modifica DB, flag o pagamento; il deploy rimane separato.
+
+## V1.2 - Unica raccolta L2 piu vicina
+- Nessun limite fisso 15 km/15 minuti: bacino dinamico limitato dalla distanza diretta + 20% meno la tratta L2 minima. Si valutano fino a sei fermate geograficamente vicine per lato; ordine per accesso stradale. Una sola coppia compatibile, con priorita a due fermate, quindi a una, infine coordinate originali. Le associazioni esistenti competono con le candidate, senza perdere i controlli direzionali, territoriali, deviazione e consenso.
+- 10/10 test cumulativi, inclusa alternativa oltre 15 min e 15 km. Verifica READ ONLY Cannole stazione - Maglie #464 - Brindisi #535: accesso 16,01 min, uscita 4,22 min, diretta 81,308 km, tratta 79,046 km; Morciano stazione - Tiggiano SP81 - Brindisi: accesso 8,57 min. Rilettura positiva. Punti provvisori; nessun dato, flag, migrazione o pagamento modificato.

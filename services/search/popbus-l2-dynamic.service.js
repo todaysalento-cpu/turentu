@@ -3,10 +3,13 @@ import { readFileSync } from 'node:fs';
 import { classePercorrenza, QUALITA_PERCORRENZA } from '../popbus/v2/model.js';
 import { getDurataDistanza } from '../../utils/maps.util.js';
 
-export const L2_COLLECTION_RADIUS_METERS = 15000;
-export const L2_COLLECTION_ACCESS_MS = 15*60000;
-// Bacino geografico ampio, ma routing limitato alle alternative piu vicine.
-const MAX_SIDE = 4;
+// Limite geografico teorico: 150 km + 20% deviazione. Nessuna soglia fissa di accesso.
+export const L2_COLLECTION_RADIUS_METERS = 180000;
+export const L2_COLLECTION_ACCESS_MS = Infinity;
+// Preseleziona i sei punti piu vicini per lato; poi ordina per tempo stradale.
+const MAX_SIDE = 6;
+export const l2SearchRadius = km => Math.min(L2_COLLECTION_RADIUS_METERS,
+  Math.max(0, (km*(1+QUALITA_PERCORRENZA.MEDIA.maxDeviazionePct/100)-40)*1000));
 const valid = p => Number.isFinite(p?.lat) && Number.isFinite(p?.lon) &&
   Math.abs(p.lat)<=90 && Math.abs(p.lon)<=180 && (p.lat!==0 || p.lon!==0);
 const validId = id => /^[1-9]\d*$/.test(String(id)) && Number.isSafeInteger(Number(id));
@@ -66,8 +69,8 @@ function requested(p,n) {
     nodo_territoriale_id:String(n.nodo),fermata_id:null,verificata:false,
     da_confermare:true,livello:'L2',riferimento_nodo:true,l2_dinamica:true};
 }
-async function candidates(db,p,id=null) {
-  const {rows}=await db.query(pointSql,[p.lon,p.lat,region(),L2_COLLECTION_RADIUS_METERS,id,id?1:MAX_SIDE]);
+async function candidates(db,p,id=null,radius=L2_COLLECTION_RADIUS_METERS) {
+  const {rows}=await db.query(pointSql,[p.lon,p.lat,region(),radius,id,id?1:MAX_SIDE]);
   return rows.filter(r=>validId(r.id)&&validId(r.nodo)&&valid({lat:Number(r.lat),lon:Number(r.lon)})).map(candidate);
 }
 async function reference(db,p) {
@@ -100,7 +103,8 @@ export async function cercaL2Dinamico({pool,origine,destinazione,distanzaKm,dura
   let direct={distanzaKm,durataMs};
   if(!metrics(direct)) direct=await route(origine,destinazione);
   if(!metrics(direct)||classePercorrenza({},direct.distanzaKm)!=='MEDIA')return [];
-  const a=await candidates(pool,origine),b=await candidates(pool,destinazione);
+  const radius=l2SearchRadius(direct.distanzaKm);
+  const a=await candidates(pool,origine,null,radius),b=await candidates(pool,destinazione,null,radius);
   const refA=await reference(pool,origine),refB=await reference(pool,destinazione);
   // Il nodo e' solamente un riferimento per persistere la domanda; non e' una fermata.
   if(!refA||!refB)return [];
@@ -113,15 +117,15 @@ export async function cercaL2Dinamico({pool,origine,destinazione,distanzaKm,dura
     return cache.get(k);
   }
   // Valuta prima gli accessi reali, in modo da non privilegiare il solo raggio in linea d'aria.
-  // Una fermata oltre 15 minuti non viene proposta anche se e' entro 15 km.
+  // Il punto fisico piu vicino resta eleggibile anche oltre 15 minuti, se la tratta e' compatibile.
   const incoming=[],outgoing=[];
   for(const s of [...a,refA]){
     const access=await leg(origine,s);
-    if(access&&access.durataMs<=L2_COLLECTION_ACCESS_MS)incoming.push({s,access});
+    if(access&&access.distanzaKm*1000<=radius+1e-6)incoming.push({s,access});
   }
   for(const d of [...b,refB]){
     const exit=await leg(d,destinazione);
-    if(exit&&exit.durataMs<=L2_COLLECTION_ACCESS_MS)outgoing.push({d,exit});
+    if(exit&&exit.distanzaKm*1000<=radius+1e-6)outgoing.push({d,exit});
   }
   const choices=[];
   for(const {s,access} of incoming)for(const {d,exit} of outgoing) {
@@ -136,7 +140,6 @@ export async function cercaL2Dinamico({pool,origine,destinazione,distanzaKm,dura
     confirmed(y)-confirmed(x) ||
     (x.access.distanzaKm+x.exit.distanzaKm)-(y.access.distanzaKm+y.exit.distanzaKm));
   for(const count of [2,1]) {
-    const out=[];
     let attempts=0;
     for(const {s,d,access,exit} of choices.filter(x=>x.count===count)) {
       if(await excluded(pool,s,d))continue;
@@ -146,10 +149,8 @@ export async function cercaL2Dinamico({pool,origine,destinazione,distanzaKm,dura
       if(!metrics(bus)||classePercorrenza({},bus.distanzaKm)!=='MEDIA')continue;
       if(access.distanzaKm+bus.distanzaKm+exit.distanzaKm>
          direct.distanzaKm*(1+QUALITA_PERCORRENZA.MEDIA.maxDeviazionePct/100))continue;
-      out.push(pair(s,d,bus,access,exit,origine,destinazione));
-      if(out.length===3)break;
+      return [pair(s,d,bus,access,exit,origine,destinazione)];
     }
-    if(out.length)return out;
   }
   // Nessuna coppia praticabile: richiesta indicativa sugli indirizzi, non sui centroidi.
   // Non si modifica il catalogo, ne si rende attivabile la richiesta.

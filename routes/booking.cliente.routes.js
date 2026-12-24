@@ -13,14 +13,10 @@ router.get('/cliente/prenotazioni', authMiddleware, async (req, res) => {
     // 🔹 Prenotazioni confermate
     const prenotazioniRes = await pool.query(
       `SELECT 
-         id, 
-         corsa_id, 
-         cliente_id, 
-         posti_richiesti, 
-         prezzo_totale
-       FROM prenotazioni
-       WHERE cliente_id=$1
-       ORDER BY id DESC`,
+         pr.id, pr.corsa_id, pr.cliente_id, pr.posti_richiesti, pr.prezzo_totale, c.stato AS corsa_stato
+       FROM prenotazioni pr JOIN corse c ON c.id=pr.corsa_id
+       WHERE pr.cliente_id=$1
+       ORDER BY pr.id DESC`,
       [clienteId]
     );
 
@@ -48,7 +44,7 @@ router.get('/cliente/prenotazioni', authMiddleware, async (req, res) => {
       clienteId: p.cliente_id,
       posti_richiesti: p.posti_richiesti,
       prezzo: Number(p.prezzo_totale || 0),
-      status: 'confermata', // status fisso per prenotazioni confermate
+      status: p.corsa_stato === 'annullata' ? 'annullata' : 'confermata', // status fisso per prenotazioni confermate
     }));
 
     const pending = pendingRes.rows.map((p) => ({

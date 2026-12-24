@@ -1,0 +1,22 @@
+# PopBus: annullamento commerciale amministrativo – dev V1
+
+Base produzione 232759bb. Worktree separato, non pubblicato. Migrazione 137 non applicata al DB reale. Il flusso è riservato a un amministratore Turentu autenticato, con verifica del ruolo effettivo in DB. Richiede motivo da 5 a 500 caratteri. Si limita alle corse PopBus non iniziate con partenza programmata futura, richieste singole convertite, senza evento/A/R e con corrispondenza univoca richieste-prenotazioni-pagamenti tutti autorizzati. Non annulla assegnazioni come surrogato dell'annullamento commerciale.
+
+## Stato e clausole operative
+
+- Un'unica transazione annulla la corsa, chiude le assegnazioni, azzera disponibilità, registra audit immutabile e tutte le posizioni finanziarie. Wallet: rilascio integrale della riserva senza transazioni di addebito/rimborso. La chiusura mantiene i legami storici e arriva in stato "credito_rilasciato" al recupero del tentativo. Rimane possibile anche se una fermata precedentemente validata non è più attiva.
+- Carta: coda persistente per pagamento, verificata a partire dall'intent registrato, importo massimo, cliente, request token, capture manuale, EUR e ambiente. L'API annulla l'intent soltanto dopo commit della cancellazione; stesso idempotency key; solo stato Stripe canceled verificato sblocca il pagamento. Una risposta persa lascia la posizione pending e la chiamata successiva verifica Stripe prima di ripetere. Nessuna cattura. Se l'intent risulta catturato o non riconciliabile, lascia il caso in verifica manuale (non presume rimborso, non addebita). Ripetere dal pannello "Riprova sblocco carta". Non è presente un worker automatico di retry in questa versione.
+- All'avvio della cancellazione e allo sblocco carta viene registrata una notifica cliente in transazione; push/socket best effort dopo commit. Cache eliminata dopo commit, tentativo ripetibile. Esclusione campagne di attivazione per corsa annullata. Dopo cancellazione non è possibile avviare, riaprire, aggiungere prenotazioni/pagamenti o catturare riserve.
+- Nessun annullamento volontario passeggero post-conferma; nessuna gestione dopo partenza programmata o corsa in corso/completata, A/R, eventi, rimborsi di addebito già effettuato o prenotazioni aggiunte fuori dal flusso univoco. Questi casi non fanno parte del pilota e necessitano un flusso separato. Non abilitare su Real production prima del collaudo operativo.
+
+## Admin
+GET /api/admin/corse/:id/annullamento-popbus
+POST /api/admin/corse/:id/annulla-popbus con {"motivo":"..."}.
+200 completato, 202 carta in attesa; retry POST sulla stessa corsa recupera l'esito anche con flag OFF. Nessuna chiamata Stripe prima che l'annullamento sia persistito. Flag POPBUS_ADMIN_CANCELLATION_ENABLED=true (default OFF). POPBUS_WALLET_ENABLED resta OFF; nuova capability Wallet richiede entrambi i flag e readiness positiva anche della 137. Recovery e contabilizzazione delle riserve precedenti non dipendono dal flag.
+
+Patch del pannello Admin RC821 in docs/popbus-wallet-draft/popbus-admin-cancel-panel.mjs; script patch-admin-cancellation-panel.mjs applicato esclusivamente alla copia D:/TURENTU/deploy-admin-popbus-cancel-dev-v1. Non è stato pubblicato. Nel menu Corse: "Annulla corsa" solo sui PopBus eleggibili; motivazione e conferma esplicita, stato per singolo pagamento, "Verifica rilascio" o "Riprova sblocco carta". La UI è verificata con test componenti e bundle JS, non con browser autenticato reale.
+
+## Test
+11/11 PostgreSQL 18, restore schema-only sanitizzato, sintetico, porta 36544, Stripe interamente mock: admin ruolo e flag, mixed Card + Wallet, immutabilità, identità errata, timeout dopo annullamento Stripe e retry, start vince, readiness, route HTTP in locale, race reale di due sessioni, fermata ritirata. 49/49 precedenti test Wallet, 2/2 pannello admin. Nessun movimento reale.
+- Test PostgreSQL: opt-in TURENTU_ADMIN_CANCEL_ISOLATED_TEST=1 con cluster dedicato all'esatto percorso D:/TURENTU/wallet-admin-cancel-isolated-pg-20261224; il test verifica porta/ruolo/percorso prima di creare nuovi database sintetici. Nessun DATABASE_URL reale. Il backup schema-only è D:/TURENTU/wallet-popbus-schema-sanitized-20261224.sql.
+- Release successiva: backup nuovo DB e preflight produzione, migrazione 137 transazionale, deploy backend inizialmente con flag OFF, verifica HTTP e ricerca, prova pannello Admin in staging con pagamenti simulati. Verificare anche la gestione dei casi anomali e il piano di ripristino, prima di ogni autorizzazione separata all'attivazione commerciale.

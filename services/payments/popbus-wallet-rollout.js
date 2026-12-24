@@ -2,7 +2,7 @@
 // a successful startup check of the actual 133-136 schema. Never expose a client
 // capability based on a client-supplied flag, and never gate recovery/settlement.
 let schemaReady=false;
-const enabled=()=>process.env.POPBUS_WALLET_ENABLED==='true';
+const enabled=()=>process.env.POPBUS_WALLET_ENABLED==='true'&&process.env.POPBUS_ADMIN_CANCELLATION_ENABLED==='true';
 const readinessSql=`WITH requirements(rel,trigger_name,deferred) AS (VALUES
  ('richieste_pop_bus','popbus_hold_request_identity',false),
  ('richieste_pop_bus','popbus_hold_request_consistency',true),
@@ -20,10 +20,22 @@ const readinessSql=`WITH requirements(rel,trigger_name,deferred) AS (VALUES
  ('popbus_wallet_cancel_queue','popbus_wallet_cancel_queue_immutable',false),
  ('popbus_wallet_cancel_queue','popbus_wallet_cancel_queue_truncate',false),
  ('popbus_wallet_cancel_queue','popbus_wallet_cancel_queue_guard',false),
+ ('popbus_admin_cancellations','popbus_admin_cancel_coverage',true),
+ ('popbus_admin_cancellations','popbus_admin_cancel_insert',false),
+ ('popbus_admin_cancel_payments','popbus_admin_cancel_job_coverage',true),
+ ('popbus_admin_cancel_payments','popbus_admin_cancel_job_identity',false),
+ ('corse','popbus_admin_cancel_ride_terminal',false),
+ ('prenotazioni','popbus_admin_cancel_booking_guard',false),
+ ('pagamenti','popbus_admin_cancel_payment_guard',false),
+ ('pagamenti','popbus_admin_cancel_payment_check',true),
+ ('richieste_pop_bus','popbus_admin_cancel_request_guard',false),
  ('richieste_pop_bus','popbus_hold_cancel_conversion',false)
 )
 SELECT to_regclass('public.wallet_ricariche') IS NOT NULL
  AND to_regclass('public.booking_attempt_cancellations') IS NOT NULL
+ AND to_regclass('public.popbus_admin_cancellations') IS NOT NULL
+ AND to_regclass('public.popbus_admin_cancel_payments') IS NOT NULL
+ AND to_regprocedure('public.popbus_admin_cancel_assert(integer)') IS NOT NULL
  AND to_regclass('public.popbus_wallet_hold') IS NOT NULL
  AND to_regclass('public.popbus_wallet_cancel_queue') IS NOT NULL
  AND to_regclass('public.booking_idempotency_popbus_request_unique') IS NOT NULL

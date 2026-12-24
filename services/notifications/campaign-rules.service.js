@@ -21,7 +21,7 @@ const candidates = {
     AND timezone('Europe/Rome',data_inizio)::date BETWEEN
       date_trunc('week',timezone('Europe/Rome',now()))::date+5 AND date_trunc('week',timezone('Europe/Rome',now()))::date+6`,
   popbus_activated: `SELECT a.id::text AS key,a.direttrice_id::text AS directive,a.corsa_id::text AS ride
-    FROM public.popbus_attivazioni a WHERE a.id>$1 AND a.stato='confermata' AND a.corsa_id IS NOT NULL AND a.partenza>now()`,
+    FROM public.popbus_attivazioni a JOIN public.corse c ON c.id=a.corsa_id AND c.stato<>'annullata' WHERE a.id>$1 AND a.stato='confermata' AND a.corsa_id IS NOT NULL AND a.partenza>now()`,
   popbus_deadline: `SELECT id::text AS key,cliente_id::text AS user_id,conferma_entro
     FROM public.richieste_pop_bus WHERE id>$1 AND stato='in_attesa' AND corsa_id IS NULL
       AND conferma_entro>now() AND conferma_entro<=now()+interval '3 hours'`,
@@ -116,7 +116,7 @@ export async function campaignSourceIsCurrent(db,source) {
     return (await db.query("SELECT 1 FROM public.richieste_pop_bus WHERE id=$1 AND stato='in_attesa' AND corsa_id IS NULL AND conferma_entro>now()",[source.id])).rowCount>0;
   }
   if (source.kind==='popbus_activated') {
-    return (await db.query("SELECT 1 FROM public.popbus_attivazioni WHERE id=$1 AND stato='confermata' AND corsa_id IS NOT NULL AND partenza>now()",[source.id])).rowCount>0;
+    return (await db.query("SELECT 1 FROM public.popbus_attivazioni a JOIN public.corse c ON c.id=a.corsa_id AND c.stato<>'annullata' WHERE a.id=$1 AND a.stato='confermata' AND a.corsa_id IS NOT NULL AND a.partenza>now()",[source.id])).rowCount>0;
   }
   if (source.kind !== 'popbus_opportunity') return true;
   const {rowCount} = await db.query(`SELECT 1 FROM public.pixel_opportunita o

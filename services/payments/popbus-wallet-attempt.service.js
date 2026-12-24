@@ -65,8 +65,8 @@ export async function inspectPopbusWalletAttempt(client,{userId,key}){
   if(b.request_state==='convertita'&&b.reservation_state==='catturata'){
     return {...base,importoAddebitatoCents:Number(b.catturato_cents),stato:'credito_acquisito',creditoRiservato:false,pagatoConWallet:false,definitivo:true,nuovoPagamentoConsentito:false};
   }
-  if(['annullata','scaduta'].includes(b.request_state)&&b.reservation_state==='rilasciata'){
-    return {...base,stato:'credito_rilasciato',creditoRiservato:false,pagatoConWallet:false,definitivo:true,nuovoPagamentoConsentito:true};
+  if(['annullata','scaduta','convertita'].includes(b.request_state)&&b.reservation_state==='rilasciata'){
+    return {...base,requestState:b.request_state==='convertita'?'annullata':b.request_state,stato:'credito_rilasciato',creditoRiservato:false,pagatoConWallet:false,definitivo:true,nuovoPagamentoConsentito:true};
   }
   fail('POPBUS_ATTEMPT_RECONCILIATION_REQUIRED');
 }
@@ -84,7 +84,7 @@ export async function closePopbusWalletAttemptTx(client,{userId,key,reason}){
   const r=x.rows[0];
   // No unilateral cancellation of a converted commercial booking: there is no verified
   // cancellation/refund policy in this route. Keep the reservation intact.
-  if(r.stato==='convertita'||r.corsa_id!=null)fail('POPBUS_CONFIRMED_CANCELLATION_REQUIRES_COMMERCIAL_FLOW');
+  if(r.stato==='convertita'||r.corsa_id!=null){const result=await inspectPopbusWalletAttempt(client,{userId,key});if(result?.stato==='credito_rilasciato')return result;fail('POPBUS_CONFIRMED_CANCELLATION_REQUIRES_COMMERCIAL_FLOW');}
   if(!['in_attesa','in_lavorazione','scaduta','annullata'].includes(r.stato))return inspectPopbusWalletAttempt(client,{userId,key});
   if(['in_attesa','in_lavorazione'].includes(r.stato)){
     const active=await client.query('SELECT EXISTS(SELECT 1 FROM public.popbus_attivazione_richieste WHERE richiesta_id=$1 AND attiva) AS active',[r.id]);

@@ -129,7 +129,7 @@ export function createOagProvider({
     // Nessuna chiamata senza autorizzazione del budget.
     if (
       typeof authorizeRequest !== 'function' ||
-      await authorizeRequest() !== true
+      await authorizeRequest({signal}) !== true
     ) {
       throw new OagProviderError('OAG_BUDGET_DENIED');
     }

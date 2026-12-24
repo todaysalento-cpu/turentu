@@ -126,7 +126,7 @@ router.get('/search', async (req, res) => {
 
     return res.status(503).json({
       available: false,
-      reason: retryAfterSeconds!==null?'FLIGHT_RETRY_LATER':'FLIGHT_TEMPORARILY_UNAVAILABLE',
+      reason: ['FLIGHT_DAILY_LIMIT','FLIGHT_MONTHLY_LIMIT','FLIGHT_RATE_LIMIT'].includes(code)?code:retryAfterSeconds!==null?'FLIGHT_RETRY_LATER':'FLIGHT_TEMPORARILY_UNAVAILABLE',
       ...(retryAfterSeconds!==null?{retryAfterSeconds}:{}),
       manualEntryAvailable: true,
       flights: []

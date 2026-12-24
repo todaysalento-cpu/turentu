@@ -100,21 +100,22 @@ export function createFlightBudget({
     }
   }
 
-  async function authorizeRequest({ signal } = {}) {
+  async function authorizeRequest({ signal, throwOnDenied = false } = {}) {
     signal?.throwIfAborted();
 
     if (!redisClient?.isReady) {
       return false;
     }
 
+    let result, now;
     try {
-      const now = clock();
+      now = clock();
       const month = now.toISOString().slice(0, 7);
       const day = Math.floor(
         now.getTime() / 86400000
       );
 
-      const result = Number(
+      result = Number(
         await redisClient.eval(LUA, {
           keys: [
             prefix + ':daily',
@@ -148,8 +149,6 @@ export function createFlightBudget({
         );
       }
 
-      return result === 1;
-
     } catch {
       signal?.throwIfAborted();
 
@@ -157,6 +156,15 @@ export function createFlightBudget({
 
       return false;
     }
+    if (throwOnDenied && [-1,-2,-3].includes(result)) {
+      const ms = now.getTime();
+      const nextDay = (Math.floor(ms / 86400000) + 1) * 86400000;
+      const nextMonth = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1);
+      const code = result === -1 ? 'FLIGHT_DAILY_LIMIT' : result === -2 ? 'FLIGHT_MONTHLY_LIMIT' : 'FLIGHT_RATE_LIMIT';
+      const retryAfterSeconds = result === -3 ? 1 : Math.max(1, Math.ceil(((result === -1 ? nextDay : nextMonth) - ms) / 1000));
+      throw Object.assign(new Error(code), { code, retryAfterSeconds });
+    }
+    return result === 1;
   }
 
   return { authorizeRequest };

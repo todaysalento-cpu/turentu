@@ -63,3 +63,14 @@ test('400 provider does not retry and keeps manual entry',async t=>{
  await serve(t,{env,redis:{isReady:true,eval:async()=>1},fetchImpl:impl},async root=>{const r=await fetch(root+'/search?airport=BDS&direction=arrivals&date=2026-12-25');assert.equal(r.status,503);const b=await r.json();assert.equal(b.manualEntryAvailable,true);assert.doesNotMatch(JSON.stringify(b),/private example/);});
  assert.equal(calls,1);
 });
+
+test('budget daily and monthly denial returns UTC reset, no OAG call',async t=>{
+ let requests=0, denied=-1;
+ await serve(t,{env,redis:{isReady:true,eval:async()=>denied},fetchImpl:async()=>{requests++;throw Error('must not call OAG');}},async root=>{
+  const url=root+'/search?airport=BDS&direction=arrivals&date=2026-12-25';
+  for(const [result,reason,limit] of [[-1,'FLIGHT_DAILY_LIMIT',86400],[-2,'FLIGHT_MONTHLY_LIMIT',31*86400],[-3,'FLIGHT_RATE_LIMIT',1]]){
+   denied=result;const r=await fetch(url);assert.equal(r.status,503);const body=await r.json();assert.equal(body.reason,reason);assert.ok(body.retryAfterSeconds>0&&body.retryAfterSeconds<=limit);assert.equal(r.headers.get('Retry-After'),String(body.retryAfterSeconds));assert.equal(body.manualEntryAvailable,true);
+  }
+  assert.equal(requests,0);
+ });
+});

@@ -2,3 +2,12 @@ import test from 'node:test';import assert from 'node:assert/strict';import {cre
 test('seconds and HTTP date Retry-After parsed, never accept past or garbage',()=>{const t=Date.parse('2026-12-24T18:00:00Z');assert.equal(parseRetryAfter('300',t),300);assert.equal(parseRetryAfter('Thu, 24 Dec 2026 18:05:00 GMT',t),300);assert.equal(parseRetryAfter('Thu, 24 Dec 2026 17:59:00 GMT',t),null);assert.equal(parseRetryAfter('garbage',t),null);assert.equal(parseRetryAfter(null,t),null)});
 test('circuit observes provider long retry and maintains one half-open probe',async()=>{let now=1000,calls=0;const breaker=createFlightCircuitBreaker({clock:()=>now});await assert.rejects(breaker.execute(async()=>{calls++;throw Object.assign(Error('quota'),{status:429,retryAfterSeconds:600,providerReason:'OAG_QUOTA_EXCEEDED'})}),/quota/);now+=120000;await assert.rejects(breaker.execute(async()=>{calls++}),e=>e.code==='FLIGHT_CIRCUIT_OPEN'&&e.retryAfterSeconds===480);now+=480000;let finish;const p=breaker.execute(()=>{calls++;return new Promise(ok=>finish=ok)});await assert.rejects(breaker.execute(async()=>{calls++}),/FLIGHT_CIRCUIT_OPEN/);finish('ok');assert.equal(await p,'ok');assert.equal(calls,2);assert.equal(breaker.getState(),'closed')});
 test('provider classifies quota but does not retain response or API key',async()=>{const provider=createOagProvider({apiKey:'private-test-no-real-key',authorizeRequest:async()=>true,fetchImpl:async()=>new Response('Out of call volume quota, fake secret value',{status:429,headers:{'Retry-After':'900'}})});await assert.rejects(provider.search({airport:'BDS',direction:'arrivals',date:'2026-12-25'}),e=>e.code==='OAG_HTTP_429'&&e.providerReason==='OAG_QUOTA_EXCEEDED'&&e.retryAfterSeconds===900&&!JSON.stringify(e).includes('secret'))});
+
+import {createFlightBudget} from '../../services/flights/flight-budget.service.js';
+test('exact UTC reset and backward-compatible boolean budget',async()=>{
+ let denial=-1;const budget=createFlightBudget({redisClient:{isReady:true,eval:async()=>denial},clock:()=>new Date('2026-12-24T18:24:00Z')});
+ assert.equal(await budget.authorizeRequest(),false);
+ await assert.rejects(budget.authorizeRequest({throwOnDenied:true}),e=>e.code==='FLIGHT_DAILY_LIMIT'&&e.retryAfterSeconds===20160);
+ denial=-2;await assert.rejects(budget.authorizeRequest({throwOnDenied:true}),e=>e.code==='FLIGHT_MONTHLY_LIMIT'&&e.retryAfterSeconds===624960);
+ denial=1;assert.equal(await budget.authorizeRequest({throwOnDenied:true}),true);
+});

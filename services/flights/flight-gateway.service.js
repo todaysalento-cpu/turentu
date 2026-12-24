@@ -42,7 +42,7 @@ export function createFlightGateway({
     timeoutMs: config.timeoutMs,
     pageSize: config.pageSize,
     fetchImpl,
-    authorizeRequest: () => budget.authorizeRequest()
+    authorizeRequest: ({signal} = {}) => budget.authorizeRequest({signal, throwOnDenied:true})
   });
 
   // Shared cooldown contains only a reason and TTL, never OAG flight records.

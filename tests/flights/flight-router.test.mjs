@@ -23,7 +23,7 @@ test('Flight Gateway spento o chiave assente: manuale disponibile, nessuna chiam
 });
 test('ricerca volo BDS tramite router effettivo, provider e Redis simulati',async t=>{
  let requests=0,allowed=true;
- const impl=async(url,params)=>{requests++;assert.equal(url.hostname,'api.oag.com');assert.equal(url.searchParams.get('ArrivalAirport'),'BDS');assert.equal(params.headers['Subscription-Key'],'fake-for-tests');return new Response(JSON.stringify({data:[fixture]}),{status:200});};
+ const impl=async(url,params)=>{requests++;assert.equal(url.hostname,'api.oag.com');assert.equal(url.searchParams.get('ArrivalAirport'),'BDS');assert.equal(url.searchParams.get('Limit'),'100');assert.equal(params.headers['Subscription-Key'],'fake-for-tests');return new Response(JSON.stringify({data:[fixture]}),{status:200});};
  await serve(t,{env,redis:{isReady:true,eval:async()=>allowed?1:-1},fetchImpl:impl},async root=>{
   const url=root+'/search?airport=BDS&direction=arrivals&date=2026-12-25';
   const data=await(await fetch(url)).json();assert.equal(data.available,true);assert.equal(data.flights[0].flightNumber,'AZ1620');

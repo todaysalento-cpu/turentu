@@ -1,3 +1,5 @@
+import {walletOperationalTestEnabled,adminCancelExtendedConfirmed} from '../../services/payments/wallet-extended-operational.service.js';
+import {extendedWalletStatus} from '../../services/payments/wallet-checkout-extended.service.js';
 import express from 'express';
 import { pool } from '../../db/db.js';
 import { authMiddleware, requireRole } from '../../middleware/auth.js';
@@ -48,6 +50,17 @@ router.get('/', authMiddleware, requireRole('Admin', 'admin'), async (req, res) 
   }
 });
 
+// Separate TEST-only reporting: never mix synthetic credit with live turnover.
+router.get('/wallet-extended-test',authMiddleware,requireRole('Admin','admin'),async(req,res)=>{
+ if(!walletOperationalTestEnabled())return res.sendStatus(404);
+ try{const r=await pool.query("SELECT * FROM public.wallet_extended_contabilita ORDER BY contabilizzato_il DESC,checkout_id,ar_tratta LIMIT 100");return res.json({mode:'TEST',pagamenti:r.rows});}catch(e){return res.status(503).json({error:'Contabilita Wallet TEST da verificare'});}
+});
+router.post('/wallet-extended-test/:checkoutId/cancel',authMiddleware,requireRole('Admin','admin'),async(req,res)=>{
+ if(!walletOperationalTestEnabled())return res.sendStatus(404);
+ if(!/^[a-f0-9-]{36}$/i.test(req.params.checkoutId))return res.sendStatus(400);
+ try{const row=await pool.query('SELECT w.cliente_id,w.idempotency_key FROM public.wallet_checkout_extended w JOIN public.utente u ON u.id=w.cliente_id WHERE w.id=$1 AND w.operativa AND u.ambiente_operativo=$2',[req.params.checkoutId,'test']);if(row.rowCount!==1)return res.sendStatus(404);
+ try{return res.json(await adminCancelExtendedConfirmed(pool,{checkoutId:req.params.checkoutId,adminId:Number(req.user.id),reason:req.body?.reason}));}catch(e){if(e.code!=='WALLET_EXTENDED_NOT_CONFIRMED')throw e;return res.json(await extendedWalletStatus(pool,{userId:Number(row.rows[0].cliente_id),key:row.rows[0].idempotency_key,cancel:true}));}}catch(e){return res.status(e.status??503).json({code:e.code??'WALLET_EXTENDED_ADMIN_RECONCILIATION_REQUIRED'});}
+});
 // POST /admin/pagamenti/:id/:action
 router.post('/:id/:action', authMiddleware, requireRole('Admin', 'admin'), async (req, res) => {
   const { id, action } = req.params;

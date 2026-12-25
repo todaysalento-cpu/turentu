@@ -41,7 +41,9 @@ router.get('/autista/:veicolo_id', async (req, res) => {
         const result = await client.query(
             `SELECT 
                 id, veicolo_id, cliente_id, start_datetime, durata, posti_richiesti, tipo_corsa, created_at, expires_at, stato, 
-                COALESCE(prezzo, 0)::float AS prezzo,
+                COALESCE(prezzo, 0)::float AS prezzo, ar_group_id,ar_tratta,ar_vincolata,
+                CASE WHEN ar_vincolata THEN EXISTS(SELECT 1 FROM public.ar_accettazioni aa WHERE aa.pending_id=pending.id AND aa.stato='provvisoria' AND aa.expires_at>now()) ELSE false END AS accettazione_provvisoria,
+                ${process.env.NODE_ENV==='test'&&process.env.WALLET_EXTENDED_OPERATIONAL_TEST_ENABLED==='true'?"EXISTS(SELECT 1 FROM public.wallet_extended_legs l WHERE l.pending_id=pending.id AND l.operator_id IS NOT NULL AND l.booking_id IS NULL)":'false'} AS wallet_accettazione_provvisoria,
                 posti_totali, posti_disponibili, payment_intent_id, request_id, corsa_id, distanza,
                 CASE 
                     WHEN origine_address IS NULL OR origine_address LIKE '%POINT%' OR origine_address LIKE '%(%' OR origine_address = '' 
@@ -81,11 +83,19 @@ router.post('/:id/accetta', async (req, res) => {
 
     // Lettura non bloccante: identifica il veicolo prima di acquisire lock.
     const preliminare = await client.query(
-      'SELECT veicolo_id FROM pending WHERE id = $1', [id]
+      'SELECT veicolo_id,payment_intent_id FROM pending WHERE id = $1', [id]
     );
     if (!preliminare.rows.length) {
       await client.query('ROLLBACK');
       return res.status(404).json({ message: 'Pending non trovato' });
+    }
+    if(String(preliminare.rows[0].payment_intent_id??'').startsWith('wext:')){
+      await client.query('ROLLBACK'); client.release(); clientReleased=true;
+      try{
+        const {acceptExtendedNccPending}=await import('../services/booking/wallet-extended-ncc-acceptance.service.js');
+        const result=await acceptExtendedNccPending(pool,{pendingId:id,operatorId:req.user.id,choice:req.body?.conducente??null});
+        return res.status(result.confermata?200:202).json(result);
+      }catch(e){return res.status(e.status??503).json({code:e.code??'WALLET_EXTENDED_ACCEPTANCE_RECONCILIATION_REQUIRED',error:'Accettazione Wallet non completata'});}
     }
     const veicoloIdPreliminare = Number(preliminare.rows[0].veicolo_id);
     if (!Number.isSafeInteger(veicoloIdPreliminare) || veicoloIdPreliminare <= 0) {
@@ -919,7 +929,7 @@ await pool.query(`
     AND stato = 'pending'
     AND (
       payment_intent_id IS NULL
-      OR left(payment_intent_id,7) <> 'wallet_'
+      OR (left(payment_intent_id,7) <> 'wallet_' AND left(payment_intent_id,5) <> 'wext:')
     )
     AND NOT EXISTS (
       SELECT 1

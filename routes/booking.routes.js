@@ -1,3 +1,4 @@
+import {walletExtendedTestEnabled,prepareExtendedWallet,extendedWalletStatus} from '../services/payments/wallet-checkout-extended.service.js';
 
 import {
   lockCommercialAccountTx
@@ -1252,11 +1253,11 @@ router.get('/checkout-capabilities', (req,res) => {
   const test=process.env.STRIPE_SECRET_KEY?.startsWith('sk_test_')===true;
   res.json({oneWayCard:stripeEnabled,privateARLive:arEnabled&&live&&launchEnabled('PRIVATE_AR_LIVE_ENABLED'),
     privateARTest:arEnabled&&test&&launchEnabled('PRIVATE_AR_PROVISIONAL_TEST_ENABLED'),
-    sharedAR:false,popbusAR:arEnabled&&launchEnabled('POPBUS_BOOKING_ENABLED')&&popbusArCheckoutEnabled()});
+    sharedAR:arEnabled&&test&&launchEnabled('SHARED_AR_TEST_ENABLED'),popbusAR:arEnabled&&launchEnabled('POPBUS_BOOKING_ENABLED')&&popbusArCheckoutEnabled()});
 });
 
 // Il checkout A/R non abilita accettazione o cattura individuale.
-router.post(['/ar/payment-intents', '/ar/private-test/payment-intents', '/ar/private/payment-intents'], authMiddleware, requireLaunch('STRIPE_BOOKING_ENABLED','AR_BOOKING_ENABLED'), async (req, res) => {
+router.post(['/ar/payment-intents', '/ar/private-test/payment-intents', '/ar/private/payment-intents', '/ar/shared-test/payment-intents'], authMiddleware, requireLaunch('STRIPE_BOOKING_ENABLED','AR_BOOKING_ENABLED'), async (req, res) => {
   if (req.path === '/ar/private/payment-intents' && !(process.env.PRIVATE_AR_LIVE_ENABLED === 'true' && process.env.STRIPE_SECRET_KEY?.startsWith('sk_live_'))) {
     return res.status(503).json({ code: 'PRIVATE_AR_LIVE_DISABLED', error: 'Checkout Privata A/R non disponibile' });
   }
@@ -1265,13 +1266,18 @@ router.post(['/ar/payment-intents', '/ar/private-test/payment-intents', '/ar/pri
        process.env.STRIPE_SECRET_KEY?.startsWith('sk_test_') !== true)) {
     return res.status(503).json({ error: 'Checkout Privata A/R TEST disabilitato sul server', code: 'PRIVATE_AR_TEST_DISABLED' });
   }
+  const shared = req.path === '/ar/shared-test/payment-intents';
+  const type = shared ? 'condivisa' : 'privata';
+  if (shared && (process.env.SHARED_AR_TEST_ENABLED !== 'true' || !process.env.STRIPE_SECRET_KEY?.startsWith('sk_test_'))) {
+    return res.status(503).json({code:'SHARED_AR_TEST_DISABLED',error:'Checkout Condivisa A/R TEST disabilitato',preparationNotStarted:true});
+  }
   const tratte = req.body?.tratte;
   if (!Array.isArray(tratte) || tratte.length !== 2 ||
       tratte[0]?.ar_tratta !== 'andata' || tratte[1]?.ar_tratta !== 'ritorno') {
     return res.status(400).json({ code: 'AR_INVALID_LEGS', error: 'Servono andata e ritorno in ordine' });
   }
   if (req.body?.usaWallet) {
-    return res.status(409).json({ code: 'AR_WALLET_NOT_READY', error: 'Wallet A/R non abilitato' });
+    return res.status(409).json({ code: 'AR_WALLET_NOT_READY', error: 'Wallet A/R non abilitato',preparationNotStarted:true });
   }
 
   const groupId = uuidv4();
@@ -1286,8 +1292,8 @@ router.post(['/ar/payment-intents', '/ar/private-test/payment-intents', '/ar/pri
     const prepared = [];
     for (const item of tratte) {
       const selected = item?.slot;
-      if (!selected || typeof selected !== 'object' || item.type !== 'privata') {
-        throw Object.assign(new Error('Checkout A/R: in questa fase solo NCC privata'), { status: 409, code: 'AR_TYPE_NOT_READY' });
+      if (!selected || typeof selected !== 'object' || item.type !== type) {
+        throw Object.assign(new Error('Tipologia A/R incoerente con il checkout'), { status: 409, code: 'AR_TYPE_NOT_READY' });
       }
       const o = puntoDesiderato(selected.origine, null, 'origine');
       const d = puntoDesiderato(selected.destinazione, null, 'destinazione');
@@ -1303,16 +1309,18 @@ router.post(['/ar/payment-intents', '/ar/private-test/payment-intents', '/ar/pri
         posti_richiesti: count,
         start_datetime: when
       });
-      const quote = fresh.find(x => String(x.id) === String(selected.id));
-      if (!quote || isPopbusSlot(quote) || quote.tipo !== 'privata' ||
-          !String(quote.id).startsWith('priv_')) {
+      const quote = fresh.find(x => String(x.id) === String(selected.id) && (x.tipo !== 'condivisa' || (selected.tratta_id != null && String(x.tratta_id) === String(selected.tratta_id))));
+      const newShared=shared&&quote?.tipo==='privata'&&String(quote.id).startsWith('priv_');
+      const existingShared=shared&&quote?.tipo==='condivisa'&&quote.modello_a===true;
+      if (!quote || isPopbusSlot(quote) || (shared ? !newShared&&!existingShared : quote.tipo !== 'privata'||!String(quote.id).startsWith('priv_'))) {
         throw Object.assign(new Error('Opzione NCC privata non più disponibile'), { status: 409 });
       }
-      const cents = Math.round(Number(quote.prezzo) * 100);
-      if (item.prezzo_cents != null && item.prezzo_cents !== cents) {
+      const amount=newShared?quote.prezzo_prima_condivisa:quote.prezzo;
+      const cents = Math.round(Number(amount) * 100);
+      if ((shared || item.prezzo_cents != null) && item.prezzo_cents !== cents) {
         throw Object.assign(new Error('Il prezzo della tratta e cambiato: ripeti la ricerca'), { status: 409, code: 'AR_REQUOTE_REQUIRED' });
       }
-      if (quote.prezzo == null || quote.prezzo === '' || !Number.isSafeInteger(cents) || cents < 50) {
+      if (amount == null || amount === '' || !Number.isSafeInteger(cents) || cents < 50) {
         throw Object.assign(new Error('Prezzo non quotato dal server'), { status: 409 });
       }
       const distanza = Number(quote.distanzaKm ??
@@ -1322,8 +1330,15 @@ router.post(['/ar/payment-intents', '/ar/private-test/payment-intents', '/ar/pri
           !Number.isSafeInteger(Number(quote.veicolo_id)) || Number(quote.veicolo_id) <= 0) {
         throw Object.assign(new Error('Veicolo, distanza o durata non validi'), { status: 409 });
       }
-      prepared.push({ item, quote, o, d, count, when, cents, distanza, durata });
+      const corsaId=existingShared?Number(quote.corsa_id??quote.id):null;
+      const trattaId=existingShared?Number(quote.tratta_id):null;
+      const startOffset=quote.startOffset??quote.start_offset??null,endOffset=quote.endOffset??quote.end_offset??null;
+      const startIndex=quote.start_index_polyline??quote.startIndexPolyline??0,endIndex=quote.end_index_polyline??quote.endIndexPolyline??100;
+      if(existingShared&&(!Number.isSafeInteger(corsaId)||corsaId<=0||!Number.isSafeInteger(trattaId)||trattaId<=0||startOffset==null||endOffset==null||!Number.isFinite(Number(startOffset))||!Number.isFinite(Number(endOffset))||Number(startOffset)<0||Number(endOffset)<=Number(startOffset)||!Number.isSafeInteger(Number(startIndex))||!Number.isSafeInteger(Number(endIndex))||Number(startIndex)<0||Number(endIndex)<=Number(startIndex)))throw Object.assign(new Error('Segmento della condivisa non verificato'),{status:409,code:'AR_SHARED_SEGMENT_INVALID'});
+      if(shared&&o.lat===d.lat&&o.lon===d.lon)throw Object.assign(new Error('Punti coincidenti'),{status:400});
+      prepared.push({ item, quote, o, d, count, when, cents, distanza, durata, newShared, existingShared, corsaId, trattaId, startOffset, endOffset,startIndex,endIndex });
     }
+    if(shared&&prepared[0].existingShared&&prepared[1].existingShared&&prepared[0].trattaId===prepared[1].trattaId)throw Object.assign(new Error('Andata e ritorno non possono usare la stessa tratta'),{status:409,code:'AR_SHARED_DUPLICATE_SEGMENT'});
     if (prepared[0].count !== prepared[1].count || new Date(prepared[1].when).getTime() <= new Date(prepared[0].when).getTime()) {
       throw Object.assign(new Error('Il ritorno deve seguire l’andata'), { status: 400 });
     }
@@ -1332,11 +1347,19 @@ router.post(['/ar/payment-intents', '/ar/private-test/payment-intents', '/ar/pri
     await client.query('BEGIN');
     transaction = true;
     await lockCommercialAccountTx(client,req.user.id);
+    if(shared){
+      const duplicate=await client.query("SELECT id FROM public.ar_gruppi WHERE cliente_id=$1 AND andata_tipo='condivisa' AND ritorno_tipo='condivisa' AND stato IN ('preparazione','in_autorizzazione','autorizzato','in_attesa','pronto') AND expires_at>now() FOR UPDATE",[req.user.id]);
+      if(duplicate.rows.length)throw Object.assign(new Error('Completa o annulla il checkout Condivisa A/R precedente'),{status:409,code:'AR_SHARED_CHECKOUT_EXISTS'});
+      for(const leg of prepared.filter(x=>x.existingShared).sort((a,b)=>a.corsaId-b.corsaId||a.trattaId-b.trattaId)){
+        const check=await client.query("SELECT t.id,t.stato_temporale FROM public.corse_tratte t JOIN public.corse c ON c.id=t.corsa_id WHERE t.id=$1 AND t.corsa_id=$2 AND c.veicolo_id=$3 AND c.tipo_corsa='condivisa' AND c.stato='prenotabile' AND ((t.stato_temporale='programmato' AND t.partenza_prevista IS NOT NULL) OR (t.direzione='ritorno' AND t.stato_temporale='flessibile' AND t.partenza_prevista IS NULL AND t.prima_prenotazione_id IS NULL)) FOR SHARE OF t,c",[leg.trattaId,leg.corsaId,leg.quote.veicolo_id]);
+        if(check.rowCount!==1||(leg.quote.stato_temporale!=null&&leg.quote.stato_temporale!==check.rows[0].stato_temporale))throw Object.assign(new Error('Tratta condivisa non disponibile'),{status:409,code:'AR_SHARED_SEGMENT_UNAVAILABLE'});
+      }
+    }
     await client.query(
       `INSERT INTO public.ar_gruppi
        (id, cliente_id, stato, expires_at, andata_tipo, ritorno_tipo, prezzo_andata_cents, prezzo_ritorno_cents)
-       VALUES ($1, $2, 'preparazione', $3, 'privata', 'privata', $4, $5)`,
-      [groupId, req.user.id, expiresAt, prepared[0].cents, prepared[1].cents]
+       VALUES ($1, $2, 'preparazione', $3, $6, $6, $4, $5)`,
+      [groupId, req.user.id, expiresAt, prepared[0].cents, prepared[1].cents,type]
     );
 
     await assertCommercialBooking(client, prepared.map(x => x.quote));
@@ -1349,7 +1372,7 @@ router.post(['/ar/payment-intents', '/ar/private-test/payment-intents', '/ar/pri
         currency: 'eur',
         capture_method: 'manual',
         metadata: {
-          tipo: 'privata', clienteId: String(req.user.id), requestId,
+          tipo: type, clienteId: String(req.user.id), requestId,
           ar_group_id: groupId, ar_tratta: leg.item.ar_tratta, ar_vincolata: 'true'
         }
       }, { idempotencyKey: `turentu-ar-${groupId}-${leg.item.ar_tratta}` });
@@ -1368,18 +1391,18 @@ router.post(['/ar/payment-intents', '/ar/private-test/payment-intents', '/ar/pri
            distanza, durata, expires_at, origine, destinazione, stato, payment_intent_id,
            request_id, origine_address, destinazione_address, corsa_id,
            start_offset, end_offset, start_index_polyline, end_index_polyline, tratta_id,
-           ar_group_id, ar_tratta, ar_vincolata, prezzo_riempimento_concordato
+           ar_group_id, ar_tratta, ar_vincolata, prezzo_riempimento_concordato,base_condivisa_riempimento,percentuale_condivisa_riempimento
          ) VALUES (
-           $1,$2,$3,$4,'privata',$5,$6,($7::numeric * INTERVAL '1 minute'),$8,
+           $1,$2,$3,$4,$24,$5,$6,($7::numeric * INTERVAL '1 minute'),$8,
            ST_SetSRID(ST_MakePoint($9,$10),4326),
            ST_SetSRID(ST_MakePoint($11,$12),4326),
-           'pending',$13,$14,$15,$16,NULL,$17,$18,$19,$20,NULL,$21,$22,TRUE,$23
+           'pending',$13,$14,$15,$16,$25,$17,$18,$19,$20,$26,$21,$22,TRUE,$23,$27,$28
          ) RETURNING id`,
         [Number(leg.quote.veicolo_id), req.user.id, leg.when, leg.count,
          leg.cents / 100, leg.distanza, leg.durata, expiresAt,
          leg.o.lon, leg.o.lat, leg.d.lon, leg.d.lat, intent.id, requestId,
          origineAddress, destinazioneAddress, startOffset, endOffset,
-         startIndex, endIndex, groupId, leg.item.ar_tratta, true]
+         startIndex, endIndex, groupId, leg.item.ar_tratta, !shared,type,leg.corsaId,leg.trattaId,leg.newShared?leg.quote.baseCondivisaRiempimento??null:null,leg.newShared?leg.quote.percentualeCondivisaRiempimento??null:null]
       );
       rows.push({ ar_tratta: leg.item.ar_tratta, pending_id: inserted.rows[0].id,
         requestId, prezzo: leg.cents / 100, clientSecret: intent.client_secret });
@@ -1452,7 +1475,85 @@ function popbusArCheckoutEnabled() {
     process.env.POPBUS_AR_FINALIZATION_ENABLED === 'true';
 }
 
+
+/** Wallet checkout extended, intentionally TEST-only. No operational ride is published here. */
+router.get('/wallet/extended/capabilities', (req,res)=>{
+ res.set('Cache-Control','no-store');
+ return res.json({enabled:walletExtendedTestEnabled(),mode:'TEST',operativa:process.env.WALLET_EXTENDED_OPERATIONAL_TEST_ENABLED==='true'&&walletExtendedTestEnabled()});
+});
+router.post('/wallet/extended/prepare',authMiddleware,async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ try{
+  const result=await prepareExtendedWallet(pool,{
+    userId:Number(req.user.id),key:req.get('Idempotency-Key'),body:req.body,
+    quoteLegs:async({type,ar,tratte})=>{
+      const output=[];
+      for(const leg of tratte){
+        const selected=leg.slot;
+        const o=puntoDesiderato(selected.origine,null,'origine'),d=puntoDesiderato(selected.destinazione,null,'destinazione');
+        const count=Number(selected.posti_richiesti),when=selected.start_datetime;
+        if(o.lat===d.lat&&o.lon===d.lon||new Date(when)<=new Date())throw Object.assign(Error('WALLET_EXTENDED_COORD_DATE_INVALID'),{status:400});
+        const isPop=type==='popbus';
+        if(isPop&&(selected.evento_id!=null||req.body.evento_id!=null||!isCatalogoSlot(selected.id)||leg.punti_da_confermare!==true))throw Object.assign(Error('WALLET_EXTENDED_POPBUS_SCOPE'),{status:409});
+        const results=await cercaSlotUltra({coord:{lat:o.lat,lon:o.lon},coordDest:{lat:d.lat,lon:d.lon},posti_richiesti:count,start_datetime:when, ...(isPop?{livelli_v3:true,punti_da_confermare:true}:{})},isPop?{prenotazioneCatalogo:catalogoBookingEnabled()&&isCatalogoSlot(selected.id)}:undefined);
+        const quote=results.find(q=>String(q.id)===String(selected.id)&&(q.tipo!=='condivisa'||(selected.tratta_id!=null&&String(q.tratta_id)===String(selected.tratta_id))));
+        if(!quote)throw Object.assign(Error('WALLET_EXTENDED_QUOTE_CHANGED'),{status:409});
+        const sharedNew=type==='condivisa'&&quote.tipo==='privata'&&String(quote.id).startsWith('priv_');
+        const sharedExisting=type==='condivisa'&&quote.tipo==='condivisa'&&quote.modello_a===true;
+        if(isPop?!isL2WalletQuote(quote):isPopbusSlot(quote)||(type==='privata'?(quote.tipo!=='privata'||!String(quote.id).startsWith('priv_')):!sharedNew&&!sharedExisting))
+          throw Object.assign(Error('WALLET_EXTENDED_TYPE_INVALID'),{status:409});
+        const amount=sharedNew?quote.prezzo_prima_condivisa:quote.prezzo;
+        const cents=Math.round(Number(amount)*100),max=isPop?Math.round(Number(quote.prezzo_massimo_popbus??quote.prezzo)*100):cents;
+        if(amount==null||amount===''||!Number.isSafeInteger(cents)||cents<50||!Number.isSafeInteger(max)||max<cents||leg.prezzo_cents!==cents||(isPop&&leg.massimo_cents!==max))throw Object.assign(Error('WALLET_EXTENDED_REQUOTE_REQUIRED'),{status:409});
+        const resolvedDeadline=isPop?resolveConfirmationDeadline(when,leg.scadenza_conferma_ore):null;const deadline=resolvedDeadline?.deadline??null;
+        const corsaId=sharedExisting?Number(quote.corsa_id??quote.id):null,trattaId=sharedExisting?Number(quote.tratta_id):null;
+        const startOffset=quote.startOffset??quote.start_offset??null,endOffset=quote.endOffset??quote.end_offset??null;
+        if(!isPop&&(!Number.isSafeInteger(Number(quote.veicolo_id))||Number(quote.veicolo_id)<1))throw Object.assign(Error('WALLET_EXTENDED_VEHICLE_INVALID'),{status:409});
+        if(sharedExisting&&(!Number.isSafeInteger(corsaId)||corsaId<1||!Number.isSafeInteger(trattaId)||trattaId<1||startOffset==null||endOffset==null||!Number.isFinite(Number(startOffset))||!Number.isFinite(Number(endOffset))||Number(startOffset)<0||Number(endOffset)<=Number(startOffset)))throw Object.assign(Error('WALLET_EXTENDED_SEGMENT_INVALID'),{status:409});
+        output.push({leg,quote,o,d,count,when,cents,max,deadline,deadlineHours:resolvedDeadline?.hours??null,sharedNew,sharedExisting,corsaId,trattaId,startOffset,endOffset});
+      }
+      if(ar&&output[0].trattaId!=null&&output[0].trattaId===output[1].trattaId)throw Object.assign(Error('WALLET_EXTENDED_SEGMENT_DUPLICATE'),{status:409});
+      return output;
+    },
+    validateInTx:async(client,{type,quotes})=>{
+      const approved=await assertCommercialBooking(client,quotes.map(x=>x.quote));
+      const data=[];
+      for(let i=0;i<quotes.length;i++){
+        const x=quotes[i],q=x.quote;
+        if(x.sharedExisting){
+          const check=await client.query("SELECT t.id,t.stato_temporale FROM public.corse_tratte t JOIN public.corse c ON c.id=t.corsa_id WHERE t.id=$1 AND t.corsa_id=$2 AND c.veicolo_id=$3 AND c.tipo_corsa='condivisa' AND c.stato='prenotabile' AND ((t.stato_temporale='programmato' AND t.partenza_prevista IS NOT NULL) OR (t.direzione='ritorno' AND t.stato_temporale='flessibile' AND t.partenza_prevista IS NULL AND t.prima_prenotazione_id IS NULL)) FOR SHARE OF t,c",[x.trattaId,x.corsaId,q.veicolo_id]);
+          if(check.rowCount!==1||(q.stato_temporale!=null&&q.stato_temporale!==check.rows[0].stato_temporale))throw Object.assign(Error('WALLET_EXTENDED_SEGMENT_UNAVAILABLE'),{status:409});
+        }
+        let pixel=null,pickup=x.o,dropoff=x.d;
+        if(type==='popbus'){
+          pixel=await validatePixelStops(client,{...q,veicoli_pool_ids:approved[i]},q);
+          if(pixel.livello_popbus!=='L2'||!pixel.fermate_catalogo||x.leg.punti_da_confermare!==true||x.leg.origine_fermata_id!=null||x.leg.destinazione_fermata_id!=null)throw Object.assign(Error('WALLET_EXTENDED_POPBUS_POINTS_INVALID'),{status:409});
+          await rejectDuplicate(client,req.user.id,pixel,x.when,x.count,true);
+          pickup=puntoDesiderato(pixel.fermate_catalogo.salita,null,'salita');dropoff=puntoDesiderato(pixel.fermate_catalogo.discesa,null,'discesa');
+          if(pickup.lat===dropoff.lat&&pickup.lon===dropoff.lon)throw Object.assign(Error('WALLET_EXTENDED_POINTS_INVALID'),{status:409});
+        }
+        data.push({ar_tratta:x.leg.ar_tratta,quoteId:String(q.id),tipo:type,when:x.when,count:x.count,prezzo_cents:x.cents,massimo_cents:x.max,deadline:x.deadline,
+         pickup,dropoff,richiestaOrigine:x.o,richiestaDestinazione:x.d,deadlineHours:x.deadlineHours,baseCondivisa:q.baseCondivisaRiempimento??null,percentualeCondivisa:q.percentualeCondivisaRiempimento??null,veicoloId:q.veicolo_id??null,corsaId:x.corsaId,trattaId:x.trattaId,startOffset:x.startOffset,endOffset:x.endOffset,
+         startIndex:q.start_index_polyline??q.startIndexPolyline??null,endIndex:q.end_index_polyline??q.endIndexPolyline??null,
+         distanzaKm:q.distanzaKm??(q.distanza_metri!=null?Number(q.distanza_metri)/1000:q.distanza),durataMinuti:q.durata_minuti??q.durataMinuti,classe:q.classe??null,pixel});
+      }
+      if(data.some(x=>type!=='popbus'&&(!Number.isFinite(Number(x.distanzaKm))||Number(x.distanzaKm)<=0||!Number.isFinite(Number(x.durataMinuti))||Number(x.durataMinuti)<=0)))throw Object.assign(Error('WALLET_EXTENDED_ROUTE_INVALID'),{status:409});
+      return data;
+    }
+  });
+  return res.json(result);
+ }catch(e){const code=e.code??e.message??'WALLET_EXTENDED_ERROR';const known=/^(WALLET_|BOOKING_IDEMPOTENCY_|AR_)/.test(code);
+  console.error('[WALLET EXTENDED CHECKOUT]',known?code:e.name);return res.status(e.status??(known?409:503)).json({code:known?code:'WALLET_EXTENDED_RECONCILIATION_REQUIRED',error:known?code:'Esito da verificare. Non avviare un nuovo pagamento.'});}
+});
+router.get('/wallet/extended/status/:key',authMiddleware,async(req,res)=>{
+ try{return res.json(await extendedWalletStatus(pool,{userId:Number(req.user.id),key:req.params.key}));}catch(e){return res.status(e.status??503).json({code:e.code??'WALLET_EXTENDED_STATUS_ERROR'});}
+});
+router.post('/wallet/extended/cancel/:key',authMiddleware,async(req,res)=>{
+ try{return res.json(await extendedWalletStatus(pool,{userId:Number(req.user.id),key:req.params.key,cancel:true}));}catch(e){return res.status(e.status??503).json({code:e.code??'WALLET_EXTENDED_CANCEL_ERROR'});}
+});
+
 router.post('/ar/popbus/payment-intents', authMiddleware, requireLaunch('STRIPE_BOOKING_ENABLED','AR_BOOKING_ENABLED','POPBUS_BOOKING_ENABLED'), async (req, res) => {
+  if (req.body?.usaWallet) return res.status(409).json({code:'AR_WALLET_NOT_READY',error:'Wallet A/R non abilitato',preparationNotStarted:true});
   if (!popbusArCheckoutEnabled()) return res.status(503).json({ code: 'AR_CHECKOUT_DISABLED', error:'Checkout PopBus A/R non disponibile' });
   const input = req.body?.tratte;
   if (!Array.isArray(input) || input.length !== 2 ||
@@ -1594,7 +1695,7 @@ async function publishPopbusAr(client, group, groupId) {
     [groupId, new Date(Math.min(...group.popbus_checkout.map(leg => Date.parse(leg.deadline.deadline))))]);
 }
 
-router.post(['/ar/:groupId/cancel-popbus', '/ar/:groupId/cancel-private'], authMiddleware, async (req, res) => {
+router.post(['/ar/:groupId/cancel-popbus', '/ar/:groupId/cancel-private', '/ar/:groupId/cancel-shared'], authMiddleware, async (req, res) => {
   const groupId = req.params.groupId;
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(groupId)) return res.sendStatus(400);
   let client;
@@ -1603,7 +1704,8 @@ router.post(['/ar/:groupId/cancel-popbus', '/ar/:groupId/cancel-private'], authM
     await client.query('BEGIN');
     const { getArGroupForUpdate, transitionArGroup } = await import('../services/booking/ar-coordinator.service.js');
     const group = await getArGroupForUpdate(client, groupId, req.user.id);
-    const tipo = req.path.endsWith('/cancel-private') ? 'privata' : 'popbus';
+    if((await client.query("SELECT 1 FROM public.ar_pagamenti WHERE ar_group_id=$1 AND metodo='wallet'",[groupId])).rowCount)throw Object.assign(Error('WALLET_EXTENDED_USE_WALLET_ENDPOINT'),{status:409,code:'WALLET_EXTENDED_USE_WALLET_ENDPOINT'});
+    const tipo = req.path.endsWith('/cancel-private') ? 'privata' : req.path.endsWith('/cancel-shared') ? 'condivisa' : 'popbus';
     if (group.andata_tipo !== tipo || group.ritorno_tipo !== tipo) {
       throw Object.assign(new Error('Tipo di checkout A/R non compatibile'), { status: 409 });
     }
@@ -1612,12 +1714,12 @@ router.post(['/ar/:groupId/cancel-popbus', '/ar/:groupId/cancel-private'], authM
       return res.json({ stato: 'annullato' });
     }
     const annullabile = group.stato === 'in_autorizzazione' ||
-      (tipo === 'privata' && group.stato === 'autorizzato');
+      (tipo !== 'popbus' && group.stato === 'autorizzato');
     if (!annullabile || (tipo === 'popbus' && !Array.isArray(group.popbus_checkout))) {
       throw Object.assign(new Error('Questo checkout non è più annullabile'), { status: 409 });
     }
     const legs = tipo === 'popbus' ? group.popbus_checkout : (await client.query(
-      `SELECT ar_tratta, payment_intent_id FROM public.pending
+      `SELECT ar_tratta, payment_intent_id, tipo_corsa, prezzo FROM public.pending
        WHERE ar_group_id = $1 AND cliente_id = $2 AND ar_vincolata IS TRUE
        ORDER BY id FOR UPDATE`, [groupId, req.user.id]
     )).rows;
@@ -1628,7 +1730,8 @@ router.post(['/ar/:groupId/cancel-popbus', '/ar/:groupId/cancel-private'], authM
     const intents = await Promise.all(legs.map(leg => stripe.paymentIntents.retrieve(leg.payment_intent_id)));
     if (intents.some((intent, index) => intent.capture_method !== 'manual' ||
         intent.metadata?.ar_group_id !== groupId || intent.metadata?.ar_tratta !== legs[index].ar_tratta ||
-        intent.metadata?.clienteId !== String(req.user.id) || intent.status === 'succeeded')) {
+        intent.metadata?.clienteId !== String(req.user.id) || intent.status === 'succeeded' ||
+        (tipo==='condivisa'&&(intent.livemode!==false||intent.metadata?.tipo!=='condivisa'||legs[index].tipo_corsa!=='condivisa'||intent.amount!==Number(group['prezzo_'+legs[index].ar_tratta+'_cents'])||Math.round(Number(legs[index].prezzo)*100)!==intent.amount)))) {
       throw Object.assign(new Error('Preautorizzazioni A/R non annullabili'), { status: 409 });
     }
     await transitionArGroup(client, groupId, group.stato, 'annullamento_richiesto', req.user.id);
@@ -1661,6 +1764,7 @@ router.post('/ar/:groupId/verify-authorization', authMiddleware, async (req, res
     const { getArGroupForUpdate, transitionArGroup } =
       await import('../services/booking/ar-coordinator.service.js');
     const group = await getArGroupForUpdate(client, groupId, req.user.id);
+    if((await client.query("SELECT 1 FROM public.ar_pagamenti WHERE ar_group_id=$1 AND metodo='wallet'",[groupId])).rowCount)throw Object.assign(Error('WALLET_EXTENDED_USE_WALLET_ENDPOINT'),{status:409,code:'WALLET_EXTENDED_USE_WALLET_ENDPOINT'});
     if (group.stato === 'autorizzato') {
       await client.query('COMMIT'); transaction = false;
       return res.json({
@@ -1675,7 +1779,7 @@ router.post('/ar/:groupId/verify-authorization', authMiddleware, async (req, res
       throw Object.assign(new Error('Gruppo A/R non autorizzabile o scaduto'), { status: 409 });
     }
     const pending = await client.query(
-      `SELECT ar_tratta, payment_intent_id, prezzo AS importo
+      `SELECT ar_tratta, payment_intent_id, prezzo AS importo, tipo_corsa
        FROM public.pending
        WHERE ar_group_id=$1 AND cliente_id=$2 AND ar_vincolata=TRUE
        ORDER BY id FOR UPDATE`,
@@ -1707,7 +1811,8 @@ router.post('/ar/:groupId/verify-authorization', authMiddleware, async (req, res
         intent.currency === 'eur' && intent.amount_capturable >= cents &&
         intent.amount === cents && intent.metadata?.ar_group_id === groupId &&
         intent.metadata?.ar_tratta === leg.ar_tratta &&
-        intent.metadata?.clienteId === String(req.user.id);
+        intent.metadata?.clienteId === String(req.user.id) &&
+        (group.andata_tipo!=='condivisa'||(group.ritorno_tipo==='condivisa'&&leg.tipo_corsa==='condivisa'&&intent.livemode===false&&intent.metadata?.tipo==='condivisa'&&cents===Number(group['prezzo_'+leg.ar_tratta+'_cents'])));
       statuses.push({ ar_tratta: leg.ar_tratta, autorizzata: valid });
     }
     if (statuses.every(x => x.autorizzata)) {

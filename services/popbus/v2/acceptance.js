@@ -13,6 +13,7 @@ import { verificaIdentitaOfferteAR } from './popbus-ar-fase5e-identity-guard.js'
 import { assegnaConducente } from '../../conducenti/assegnazioni.service.js';
 import { assertConfirmationOpen } from './confirmation-deadline.js';
 import { isPopbusWalletHold,inspectPopbusHoldAuthorizationTx,bindPopbusHoldPaymentTx } from '../../payments/popbus-wallet-settlement.service.js';
+import {isExtendedWalletReference,inspectExtendedPopbusAuthorizationTx,bindExtendedPopbusBookingTx} from '../../payments/wallet-extended-operational.service.js';
 import Stripe from 'stripe';
 import polyline from 'polyline';
 import * as turf from '@turf/turf';
@@ -20,6 +21,7 @@ import * as turf from '@turf/turf';
 export async function verificaPagamento(client, r, importo = Number(r.prezzo)) {
   assertConfirmationOpen(r);
   const ref = r.payment_intent_id;
+  if(String(ref??'').startsWith('wext:')&&isExtendedWalletReference(ref)){await inspectExtendedPopbusAuthorizationTx(client,r,importo);return 'wallet_extended';}
   if(isPopbusWalletHold(ref)){
     const authorization=await inspectPopbusHoldAuthorizationTx(client,{
       requestId:r.id,userId:Number(r.cliente_id),amountCents:Math.round(Number(importo)*100)});
@@ -811,6 +813,12 @@ async function convertiAttivazioneInterna(client, offertaId, autistaId, sceltaCo
       ]
     );
 
+    if(String(r.payment_intent_id??'').startsWith('wext:')&&isExtendedWalletReference(r.payment_intent_id)){
+      await bindExtendedPopbusBookingTx(client,r,ps[0].id,importiDefinitivi.get(r.id));
+      const converted=await client.query("UPDATE public.richieste_pop_bus SET stato='convertita',corsa_id=$2 WHERE id=$1 AND stato='in_lavorazione' RETURNING id",[r.id,corsa.id]);
+      if(converted.rowCount!==1)throw Error('WALLET_EXTENDED_POPBUS_CONVERSION_CONFLICT');
+      continue;
+    }
     if(isPopbusWalletHold(r.payment_intent_id)){
       await bindPopbusHoldPaymentTx(client,{requestId:r.id,userId:Number(r.cliente_id),bookingId:ps[0].id,
         rideId:corsa.id,amountCents:Math.round(Number(importiDefinitivi.get(r.id))*100)});

@@ -65,7 +65,7 @@ export async function coordinaAccettazioneProvvisoriaNccAR({
 
     // Lock unico sul gruppo: serializza le accettazioni dello stesso A/R.
     const { rows: groups } = await client.query(`
-      SELECT id, stato, expires_at
+      SELECT id, stato, expires_at, andata_tipo, ritorno_tipo
       FROM ar_gruppi WHERE id = $1 FOR UPDATE
     `, [arGroupId]);
     const group = groups[0];
@@ -73,6 +73,9 @@ export async function coordinaAccettazioneProvvisoriaNccAR({
         !(new Date(group.expires_at).getTime() > Date.now())) {
       fail('AR_GROUP_NOT_ACCEPTING');
     }
+
+    // Il checkout Condivisa TEST non abilita accettazione o conferma operativa.
+    if(group.andata_tipo!=='privata'||group.ritorno_tipo!=='privata')fail('AR_SHARED_OPERATIONAL_FINALIZATION_NOT_READY');
 
     // Lettura iniziale senza lock: verra' rivalidata dai servizi esistenti.
     const { rows: legs } = await client.query(`

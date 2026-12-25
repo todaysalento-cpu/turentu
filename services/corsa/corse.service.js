@@ -1,3 +1,4 @@
+import {walletOperationalTestEnabled,inspectExtendedBookingQuoteTx} from '../payments/wallet-extended-operational.service.js';
 import { contabilizzaPagamento } from '../payments/contabilizzazione.service.js';
 import { inspectPrivateWalletSettlementTx } from '../payments/wallet-settlement-guard.service.js';
 import { inspectPopbusHoldAtEndTx,capturePopbusHoldAtEndTx } from '../payments/popbus-wallet-settlement.service.js';
@@ -157,6 +158,14 @@ export async function toggleCorsa(corsa_id, action, utenteId) {
       throw err;
     }
     const corsa = corsaRes.rows[0];
+    const extendedIds=new Set();
+    if(process.env.WALLET_EXTENDED_OPERATIONAL_TEST_ENABLED==='true'&&walletOperationalTestEnabled()){
+      const ext=await client.query("SELECT l.booking_id,pr.prezzo_totale FROM public.wallet_extended_legs l JOIN public.prenotazioni pr ON pr.id=l.booking_id WHERE pr.corsa_id=$1",[corsa_id]);
+      for(const row of ext.rows){
+        if(!await inspectExtendedBookingQuoteTx(client,Number(row.booking_id),Number(corsa_id),Math.round(Number(row.prezzo_totale)*100)))throw Error('WALLET_EXTENDED_RIDE_COVERAGE_INVALID');
+        extendedIds.add(Number(row.booking_id));
+      }
+    }
 
     // Autorizzazione esecuzione: mai dedurre il conducente da veicolo.driver_id.
     // La verifica e il lock avvengono nella stessa transazione della corsa.
@@ -227,7 +236,7 @@ export async function toggleCorsa(corsa_id, action, utenteId) {
         `, [corsa_id]);
         const vincoli = vincoliRes.rows[0];
         if (vincoli && !vincoli.ha_assegnazione &&
-            vincoli.ha_prenotazione_pagata_o_autorizzata) {
+            (vincoli.ha_prenotazione_pagata_o_autorizzata||extendedIds.size>0)) {
           console.info(`[CORSA] Titolare operatore ${utenteId} autorizzato senza assegnazione esplicita: corsa ${corsa_id}`);
         } else {
           const err = new Error('Assegnazione conducente richiesta per questa corsa');
@@ -350,6 +359,10 @@ export async function toggleCorsa(corsa_id, action, utenteId) {
       const pagamentiPerPrenotazione = new Set();
       for (const record of coperturaRes.rows) {
         const id = Number(record.prenotazione_id);
+        if(extendedIds.has(id)){
+          if(record.pagamento_id!=null||pagamentiPerPrenotazione.has(id))throw Error('WALLET_EXTENDED_PAYMENT_CONFLICT');
+          pagamentiPerPrenotazione.add(id);continue;
+        }
         if (record.pagamento_id == null) {
           throw new Error(`Prenotazione ${id}: pagamento mancante`);
         }

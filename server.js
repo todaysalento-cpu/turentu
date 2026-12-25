@@ -247,6 +247,13 @@ const startServer = async () => {
       try{
 
         await cleanupExpiredWallet(pool);
+        if(process.env.NODE_ENV==='test'&&process.env.WALLET_EXTENDED_OPERATIONAL_TEST_ENABLED==='true'){
+          const {reconcileExtendedWallet}=await import('./services/payments/wallet-extended-operational.service.js');
+          const {expireExtendedWallet}=await import('./services/payments/wallet-checkout-extended.service.js');
+          await expireExtendedWallet(pool);
+          const walletSummary=await reconcileExtendedWallet(pool);
+          if(walletSummary.failures?.length)console.error('[WALLET EXTENDED RECONCILIATION]',walletSummary.failures);
+        }
 
       }catch(error){
 

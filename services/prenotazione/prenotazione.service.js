@@ -1,3 +1,4 @@
+import { walletOperationalTestEnabled,inspectExtendedBookingQuoteTx } from '../payments/wallet-extended-operational.service.js';
 import { lockCommercialVehicle } from '../production-guard/production-guard.repository.js';
 import { maggioraTotalePerRiempimento, piccoCondivisa } from '../../utils/maggiorazione-riempimento.js';
 import { pool } from '../../db/db.js';
@@ -99,6 +100,7 @@ async function applicaModelloA(client, current, prenotazione, prenotazioniPreced
       const pagamento = importi.get(Number(quota.id));
       const autorizzato = Math.round(Number(pagamento?.importo) * 100);
       const proposto = Math.round(quota.prezzoTotale * 100);
+      if(process.env.WALLET_EXTENDED_OPERATIONAL_TEST_ENABLED==='true'&&walletOperationalTestEnabled()&&await inspectExtendedBookingQuoteTx(client,Number(quota.id),corsaId,proposto))continue;
       if (!(pagamento?.stato === 'autorizzazione' && autorizzato >= proposto) &&
           !(pagamento?.stato === 'pagato' && autorizzato === proposto)) {
         const errore = new Error('La nuova quota richiede una nuova autorizzazione di pagamento');

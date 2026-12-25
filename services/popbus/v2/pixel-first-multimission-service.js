@@ -28,6 +28,9 @@ import { preparaCandidatiFisiciMultimissione } from './popbus-physical-multimiss
 import { selezionaCicliFisiciShadow } from './popbus-physical-cycle-selector.js';
 import { diagnosticaFinestreCandidatiFisiciShadow } from './popbus-physical-candidates-time-shadow.js';
 import { diagnosticaCoppieFisicheTemporaliShadow } from './popbus-physical-pairs-time-shadow.js';
+import { walletOperationalTestEnabled } from '../../payments/wallet-extended-operational.service.js';
+import {walletArCycleEligible,selectWalletArPhysicalBundle} from './wallet-ar-physical-bundle-selector.js';
+import {persistiBundleFisicoWalletARInTransazioneV2} from './popbus-physical-writer-v2.js';
 import { verificaCicloFisicoTransazionale, collaudaPersistenzaCicloFisicoV2, persistiCicloFisicoPerCollaudoInTransazioneV2, persistiCicloFisicoLiveInTransazioneV2 } from './popbus-physical-writer-v2.js';
 import {
   caricaImpegniVeicoliShadow,
@@ -795,7 +798,7 @@ export async function processaPixelFirstMultimissione({
     return pending;
   } : physicalShadowRouting;
   const reader=await pool.connect();
-  let readTx=false, snapshot, chosen, cyclesCount=0, physicalResult=null, cicloFisicoLive=null;
+  let readTx=false, snapshot, chosen, cyclesCount=0, physicalResult=null, cicloFisicoLive=null, bundleFisicoLive=null;
   try {
     await reader.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
     readTx=true;
@@ -933,7 +936,10 @@ export async function processaPixelFirstMultimissione({
           await new Promise(resolve=>setImmediate(resolve));
           ultimoRilascioEventLoop = performance.now();
         };
+        const walletBundleTest=mode==='LIVE'&&!canary&&walletOperationalTestEnabled();
+        const walletIds=walletBundleTest?new Set((await reader.query("SELECT r.id FROM public.richieste_pop_bus r JOIN public.wallet_checkout_extended w ON w.id=r.ar_group_id JOIN public.utente u ON u.id=w.cliente_id WHERE r.ar_vincolata IS TRUE AND r.stato='in_attesa' AND r.payment_intent_id LIKE 'wext:%' AND w.operativa AND w.stato='riservata' AND u.ambiente_operativo='test'")).rows.map(r=>Number(r.id))):new Set();
         selezioneFisica = await selezionaCicliFisiciShadow({
+          ...(walletBundleTest?{maxRisultati:500}:{}),
           contrattoRoutingFisicoV2: true,
           candidati:fisiche.candidati,
           vehicles:[...veicoliUnici.values()],
@@ -952,11 +958,11 @@ export async function processaPixelFirstMultimissione({
           },
           validateSingle:async(a)=>{
             const ids=a.requests.map(r=>Number(r.id));
-            return new Set(ids).size===ids.length && arComplete(ids,snapshot.registro);
+            return new Set(ids).size===ids.length && (walletBundleTest?walletArCycleEligible(ids,snapshot.registro,walletIds):arComplete(ids,snapshot.registro));
           },
           validatePair:async(a,b)=>{
             const ids=[...a.requests,...b.requests].map(r=>Number(r.id));
-            return new Set(ids).size===ids.length && arComplete(ids,snapshot.registro);
+            return new Set(ids).size===ids.length && (walletBundleTest?walletArCycleEligible(ids,snapshot.registro,walletIds):arComplete(ids,snapshot.registro));
           },
           ...(snapshot.gruppiRichieste?.size ? {
             riassegnaEquivalenti:(a,b) => riassegnaRichiesteEquivalenti(
@@ -967,7 +973,7 @@ export async function processaPixelFirstMultimissione({
         if (mode === 'LIVE') {
           if (canary && (canaryRoutingBlocked || selezioneFisica.diagnostica?.completo !== true))
             fail('selezione canary incompleta');
-          cicloFisicoLive = selezioneFisica.migliorCiclo;
+          if(walletBundleTest){const selected=selectWalletArPhysicalBundle(selezioneFisica.miglioriCicli,snapshot.registro,walletIds);if(selected.length===2)bundleFisicoLive=selected;else cicloFisicoLive=selected[0]??null;}else cicloFisicoLive = selezioneFisica.migliorCiclo;
         }
       }
       physicalResult = {
@@ -1040,7 +1046,7 @@ export async function processaPixelFirstMultimissione({
   }
   if (mode === 'LIVE') {
     assertPixelRoutingBudget();
-    if (!cicloFisicoLive) return {modalita:mode,offerte:0,persistita:false,motivo:'nessun ciclo fisico V2 attivabile'};
+    if (!cicloFisicoLive&&!bundleFisicoLive) return {modalita:mode,offerte:0,persistita:false,motivo:'nessun ciclo fisico V2 attivabile'};
     if (canary) assertCanaryCycle(canary,cicloFisicoLive);
     const writerFisico = await pool.connect();
     let txFisica = false;
@@ -1049,7 +1055,7 @@ export async function processaPixelFirstMultimissione({
       txFisica = true;
        await writerFisico.query("SET LOCAL lock_timeout = '5s'");
        await writerFisico.query("SET LOCAL statement_timeout = '90s'");
-      const result = await persistiCicloFisicoLiveInTransazioneV2({
+      const result = bundleFisicoLive?await persistiBundleFisicoWalletARInTransazioneV2({client:writerFisico,cicli:bundleFisicoLive,now:Date.now()}):await persistiCicloFisicoLiveInTransazioneV2({
         client:writerFisico, ciclo:cicloFisicoLive, now:Date.now(),
         canaryScope:canary,
         costoAttesaOraEuro:Number(process.env.POPBUS_PIXEL_COSTO_ATTESA_ORA_EURO ?? 0),
@@ -1058,7 +1064,7 @@ export async function processaPixelFirstMultimissione({
       });
       await writerFisico.query('COMMIT');
       txFisica = false;
-      return {...result,modalita:mode,persistita:true,offerte:1};
+      return {...result,modalita:mode,persistita:true,offerte:bundleFisicoLive?result.offerte:1};
     } catch(error) {
       if(txFisica) await writerFisico.query('ROLLBACK');
       throw error;

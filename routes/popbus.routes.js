@@ -54,7 +54,8 @@ router.get('/offerte/veicolo/:veicolo_id', async (req, res) => {
         a.arrivo AS arrivo_datetime,
         percorso.passeggeri,
         percorso.fermate_pianificate,
-        o.expires_at
+        o.expires_at,
+        EXISTS(SELECT 1 FROM public.popbus_ar_accettazioni aa WHERE aa.offerta_id=o.id AND aa.stato='provvisoria' AND aa.expires_at>now()) AS accettazione_provvisoria
       FROM offerte_autisti o
       JOIN popbus_attivazioni a ON a.id = o.attivazione_id
       JOIN veicolo v ON v.id = a.veicolo_id

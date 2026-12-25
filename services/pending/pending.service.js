@@ -50,7 +50,7 @@ export async function cleanupExpired() {
         AND ar_vincolata IS NOT TRUE
         AND (
           payment_intent_id IS NULL
-          OR left(payment_intent_id,7) <> 'wallet_'
+          OR (left(payment_intent_id,7) <> 'wallet_' AND left(payment_intent_id,5) <> 'wext:')
         )
         AND NOT EXISTS (
           SELECT 1
@@ -64,6 +64,7 @@ export async function cleanupExpired() {
     SELECT id FROM ar_gruppi
     WHERE expires_at <= now() AND andata_tipo = 'privata' AND ritorno_tipo = 'privata'
       AND stato IN ('in_autorizzazione', 'autorizzato', 'in_attesa', 'pronto', 'annullamento_richiesto')
+      AND NOT EXISTS(SELECT 1 FROM public.ar_pagamenti ap WHERE ap.ar_group_id=ar_gruppi.id AND ap.metodo='wallet')
     ORDER BY expires_at LIMIT 50
   `);
   for (const { id } of groups) {
@@ -84,6 +85,7 @@ async function scadiPrivataAR(id) {
       WHERE id = $1 AND expires_at <= now()
         AND andata_tipo = 'privata' AND ritorno_tipo = 'privata'
         AND stato IN ('in_autorizzazione', 'autorizzato', 'in_attesa', 'pronto', 'annullamento_richiesto')
+      AND NOT EXISTS(SELECT 1 FROM public.ar_pagamenti ap WHERE ap.ar_group_id=ar_gruppi.id AND ap.metodo='wallet')
       FOR UPDATE SKIP LOCKED
     `, [id]);
     if (group) {

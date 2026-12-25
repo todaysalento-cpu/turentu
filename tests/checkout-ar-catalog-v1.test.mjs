@@ -14,7 +14,7 @@ function fixture(){
  const mocks={express:{Router:()=>r},Stripe:class {paymentIntents={create:async p=>{intents.push(p);return {id:'pi_test_'+intents.length,client_secret:'fake_'+intents.length}},cancel:async()=>{}}},process:{env},uuidv4:randomUUID,
    launchEnabled:n=>env[n]==='true',requireLaunch:()=>noop,authMiddleware:noop,catalogoBookingEnabled:()=>true,isCatalogoSlot:id=>id.startsWith('virtual_pop_catalogo_'),
    pool:{connect:async()=>cliente},resolveConfirmationDeadline,lockCommercialAccountTx:noop,assertCommercialBooking:async(_,q)=>q.map(()=>[1]),isPopbusSlot:q=>String(q?.id).startsWith('virtual_pop_'),
-   cercaSlotUltra:async(input,opts)=>{calls.push(opts);if(opts===undefined)return [{id:input.coord.lat<40?'priv_1':'priv_2',tipo:'privata',prezzo:25,veicolo_id:input.coord.lat<40?1:2,distanzaKm:50,durata_minuti:60}];if(opts?.prenotazioneCatalogo!==true)return [];const id=input.coord.lat<40?'virtual_pop_catalogo_1234567890abcdef_standard':'virtual_pop_catalogo_abcdef1234567890_standard';return [{id,prezzo:12,prezzo_massimo_popbus:15,classe:'STANDARD',is_pool:true,veicoli_pool_ids:[1],origine:input.coord,destinazione:input.coordDest}];},
+   cercaSlotUltra:async(input,opts)=>{calls.push(opts);if(opts===undefined)return [{id:input.coord.lat<40?'priv_1':'priv_2',tipo:'privata',prezzo:25,prezzo_prima_condivisa:18,baseCondivisaRiempimento:18,percentualeCondivisaRiempimento:50,veicolo_id:input.coord.lat<40?1:2,distanzaKm:50,durata_minuti:60}];if(opts?.prenotazioneCatalogo!==true)return [];const id=input.coord.lat<40?'virtual_pop_catalogo_1234567890abcdef_standard':'virtual_pop_catalogo_abcdef1234567890_standard';return [{id,prezzo:12,prezzo_massimo_popbus:15,classe:'STANDARD',is_pool:true,veicoli_pool_ids:[1],origine:input.coord,destinazione:input.coordDest}];},
    validatePixelStops:async(_,q)=>({livello_popbus:'L2',stato_territoriale:'provvisorio',origine_nodo_territoriale_id:q.origine.lat<40?1:2,destinazione_nodo_territoriale_id:q.origine.lat<40?2:1,fermate_catalogo:{salita:{...q.origine,nome:'A'},discesa:{...q.destinazione,nome:'B'}}}),
    console:{log:noop,warn:noop,error:noop}};
  new Function(...Object.keys(mocks),source)(...Object.values(mocks));
@@ -35,8 +35,32 @@ test('Privata AR prepares both manual amounts with real group transition, reject
   const body={tratte:f.body.tratte.map((x,i)=>({ar_tratta:x.ar_tratta,type:'privata',slot:{...x.slot,id:'priv_'+(i+1)},prezzo_cents:2500}))};
   if(mode==='price')body.tratte[1].prezzo_cents=2600;
   if(mode==='passengers')body.tratte[1].slot.posti_richiesti=2;
-  await f.handlers['/ar/payment-intents,/ar/private-test/payment-intents,/ar/private/payment-intents']({body,user:{id:1},path:'/ar/private-test/payment-intents'},res);
+  await f.handlers['/ar/payment-intents,/ar/private-test/payment-intents,/ar/private/payment-intents,/ar/shared-test/payment-intents']({body,user:{id:1},path:'/ar/private-test/payment-intents'},res);
   if(mode==='ok'){assert.equal(res.code,200,JSON.stringify(res.data));assert.equal(f.intents.length,2);assert.ok(f.intents.every(i=>i.capture_method==='manual'&&i.amount===2500));assert.equal(res.data.confermata,false);assert.equal(res.data.tratte.length,2);}
   else{assert.ok(res.code>=400);assert.equal(f.intents.length,0);assert.equal(res.data.preparationNotStarted,true);}
  }
 });
+
+test('Shared AR TEST is gated, requotes both legs and releases neither as confirmed',async()=>{
+ for(const mode of ['ok','off','live','price','passengers','type']){
+  const f=fixture(),res=f.response();
+  f.env.SHARED_AR_TEST_ENABLED=mode==='off'?'false':'true';
+  if(mode==='live')f.env.STRIPE_SECRET_KEY='sk_live_fake';
+  const cap=f.response();f.handlers['/checkout-capabilities']({},cap);
+  assert.equal(cap.data.sharedAR,!['off','live'].includes(mode));
+  const body={tratte:f.body.tratte.map((x,i)=>({ar_tratta:x.ar_tratta,type:'condivisa',slot:{...x.slot,id:'priv_'+(i+1)},prezzo_cents:1800}))};
+  if(mode==='price')body.tratte[1].prezzo_cents=1801;
+  if(mode==='passengers')body.tratte[1].slot.posti_richiesti=2;
+  if(mode==='type')body.tratte[1].type='privata';
+  await f.handlers['/ar/payment-intents,/ar/private-test/payment-intents,/ar/private/payment-intents,/ar/shared-test/payment-intents']({body,user:{id:1},path:'/ar/shared-test/payment-intents'},res);
+  if(mode==='ok'){
+   assert.equal(res.code,200,JSON.stringify(res.data));assert.equal(f.intents.length,2);
+   assert.ok(f.intents.every(i=>i.capture_method==='manual'&&i.amount===1800&&i.metadata.tipo==='condivisa'));
+   assert.equal(res.data.confermata,false);assert.equal(res.data.cattura_abilitata,false);
+   const inserts=f.sql.filter(([q])=>q.includes('INSERT INTO pending'));
+   assert.equal(inserts.length,2);assert.ok(inserts.every(([,p])=>p[23]==='condivisa'&&p[22]===false));
+  } else{assert.ok(res.code>=400);assert.equal(f.intents.length,0);assert.equal(res.data.preparationNotStarted,true);}
+ }
+});
+
+test('Wallet A/R cannot silently fall back to Stripe in any checkout type',async()=>{for(const scenario of ['privata','condivisa','popbus']){const f=fixture(),res=f.response();f.env.SHARED_AR_TEST_ENABLED='true';const body={usaWallet:true,tratte:f.body.tratte.map((x,i)=>scenario==='popbus'?x:({...x,type:scenario,slot:{...x.slot,id:'priv_'+(i+1)},prezzo_cents:scenario==='privata'?2500:1800}))};const path=scenario==='popbus'?'/ar/popbus/payment-intents':scenario==='condivisa'?'/ar/shared-test/payment-intents':'/ar/private-test/payment-intents';await f.handlers[scenario==='popbus'?path:'/ar/payment-intents,/ar/private-test/payment-intents,/ar/private/payment-intents,/ar/shared-test/payment-intents']({body,user:{id:1},path},res);assert.equal(res.code,409);assert.equal(res.data.code,'AR_WALLET_NOT_READY');assert.equal(res.data.preparationNotStarted,true);assert.equal(f.intents.length,0);}});

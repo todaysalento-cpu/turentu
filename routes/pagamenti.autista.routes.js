@@ -1,3 +1,4 @@
+import {walletOperationalTestEnabled} from '../services/payments/wallet-extended-operational.service.js';
 import express from "express";
 import { pool } from "../db/db.js";
 import { authMiddleware } from "../middleware/auth.js";
@@ -66,4 +67,8 @@ router.get("/autista", authMiddleware, async (req, res) => {
   }
 });
 
+router.get('/autista/wallet-extended-test',authMiddleware,async(req,res)=>{
+ if(!walletOperationalTestEnabled())return res.sendStatus(404);
+ try{const r=await pool.query('SELECT * FROM public.wallet_extended_contabilita WHERE operatore_id=$1 ORDER BY contabilizzato_il DESC LIMIT 100',[req.user.id]);return res.json({mode:'TEST',data:r.rows});}catch(e){return res.status(503).json({error:'Contabilita Wallet TEST da verificare'});}
+});
 export default router;

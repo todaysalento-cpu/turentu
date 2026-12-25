@@ -1,3 +1,4 @@
+import {isExtendedWalletReference,inspectExtendedPopbusAuthorizationTx} from '../../payments/wallet-extended-operational.service.js';
 import { rileggiLivello, livelliAttivi } from '../../search/popbus-livelli.js';
 import { dynamicL1 } from '../../search/popbus-l1.js';
 import { validatePixelStops } from '../../pixel/pixel.validation.service.js';
@@ -61,7 +62,8 @@ export async function verificaTerritorio(pool,stripe,id) {
     await client.query('BEGIN');
     // Wallet locks are acquired before request rows, matching checkout/cancellation.
     const peek=await client.query('SELECT cliente_id,payment_intent_id FROM public.richieste_pop_bus WHERE id=$1',[id]);
-    const walletOwner=isPopbusWalletHold(peek.rows[0]?.payment_intent_id) ? Number(peek.rows[0].cliente_id) : null;
+    const extended=isExtendedWalletReference(peek.rows[0]?.payment_intent_id);
+    const walletOwner=(isPopbusWalletHold(peek.rows[0]?.payment_intent_id)||extended) ? Number(peek.rows[0].cliente_id) : null;
     if(walletOwner!=null)await lockWalletUser(client,walletOwner);
     const {rows}=await client.query(`SELECT r.* FROM public.richieste_pop_bus root
       JOIN public.richieste_pop_bus r ON (root.id=r.id OR root.ar_group_id=r.ar_group_id)
@@ -93,9 +95,14 @@ export async function verificaTerritorio(pool,stripe,id) {
       const balance=await getWalletBalance(client,walletOwner);
       if(balance.overdrawn)throw Error('POPBUS_HOLD_COVERAGE_INVALID');
     }
+    if(extended){
+      if(rows.length!==2||rows.some(r=>!isExtendedWalletReference(r.payment_intent_id)||Number(r.cliente_id)!==walletOwner||r.ar_group_id!==rows[0].ar_group_id))throw Error('WALLET_EXTENDED_TERRITORIAL_IDENTITY');
+      if(expire){await client.query('ROLLBACK');return 'scadenza_wallet_in_attesa';}
+      for(const r of rows)await inspectExtendedPopbusAuthorizationTx(client,r,r.prezzo);
+    }
     const intents=[];
     for (const r of rows) {
-      if(wallet)continue;
+      if(wallet||extended)continue;
       const pi=await stripe.paymentIntents.retrieve(r.payment_intent_id);
       const cents=Math.round(Number(r.prezzo_massimo_autorizzato)*100);
       if (pi.id!==r.payment_intent_id || pi.metadata?.tipo!=='popbus' ||

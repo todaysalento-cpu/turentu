@@ -1,4 +1,4 @@
-import { walletOperationalTestEnabled,inspectExtendedBookingQuoteTx } from '../payments/wallet-extended-operational.service.js';
+import { walletOperationalEnabled,inspectExtendedBookingQuoteTx } from '../payments/wallet-extended-operational.service.js';
 import { lockCommercialVehicle } from '../production-guard/production-guard.repository.js';
 import { maggioraTotalePerRiempimento, piccoCondivisa } from '../../utils/maggiorazione-riempimento.js';
 import { pool } from '../../db/db.js';
@@ -100,7 +100,7 @@ async function applicaModelloA(client, current, prenotazione, prenotazioniPreced
       const pagamento = importi.get(Number(quota.id));
       const autorizzato = Math.round(Number(pagamento?.importo) * 100);
       const proposto = Math.round(quota.prezzoTotale * 100);
-      if(process.env.WALLET_EXTENDED_OPERATIONAL_TEST_ENABLED==='true'&&walletOperationalTestEnabled()&&await inspectExtendedBookingQuoteTx(client,Number(quota.id),corsaId,proposto))continue;
+      if(walletOperationalEnabled()&&await inspectExtendedBookingQuoteTx(client,Number(quota.id),corsaId,proposto))continue;
       if (!(pagamento?.stato === 'autorizzazione' && autorizzato >= proposto) &&
           !(pagamento?.stato === 'pagato' && autorizzato === proposto)) {
         const errore = new Error('La nuova quota richiede una nuova autorizzazione di pagamento');
@@ -134,7 +134,7 @@ export async function prenotaCorsa(corsa, clienteId, postiRichiesti, segmenti, c
     if (!Number.isInteger(id) || id <= 0 || !Number.isInteger(posti) || posti <= 0 || !segmenti) throw new Error('Parametri prenotazione non validi');
     const {rows: corsaRows} = await client.query('SELECT * FROM corse WHERE id=$1 FOR UPDATE', [id]);
     const current = corsaRows[0];
-    if (!current || current.stato !== 'prenotabile') throw new Error('Corsa non prenotabile');
+    if (!current || current.stato !== 'prenotabile' || current.wallet_extended_frozen===true) throw new Error('Corsa non prenotabile');
     const commercial = await lockCommercialVehicle(client, current.veicolo_id);
     if (!commercial.allowed) throw Object.assign(new Error('Corsa non disponibile commercialmente'), {status:409,code:'COMMERCIAL_RESERVATION_DENIED'});
     const start = Number(segmenti.startIdx), end = Number(segmenti.endIdx);

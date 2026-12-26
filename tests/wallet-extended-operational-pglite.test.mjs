@@ -5,10 +5,11 @@ import {postgis} from '@electric-sql/pglite-postgis';
 import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {prepareExtendedWallet,extendedWalletStatus} from '../services/payments/wallet-checkout-extended.service.js';
-import {adminCancelExtendedConfirmed,settleExtendedCheckoutTx,inspectExtendedPopbusAuthorizationTx,bindExtendedPopbusBookingTx,walletOperationalTestEnabled} from '../services/payments/wallet-extended-operational.service.js';
+import {adminCancelExtendedConfirmed,settleExtendedCheckoutTx,inspectExtendedPopbusAuthorizationTx,bindExtendedPopbusBookingTx,walletOperationalEnabled} from '../services/payments/wallet-extended-operational.service.js';
 import {runTransactionWithRetry} from '../services/payments/transaction-retry.service.js';
 import {getWalletBalance} from '../services/payments/wallet-balance.service.js';
 import {acceptExtendedNccPending} from '../services/booking/wallet-extended-ncc-acceptance.service.js';
+import {initializeWalletExtendedLiveReadiness,liveScopes,operationalMode} from '../services/payments/wallet-extended-mode.service.js';
 import {transitionArGroup} from '../services/booking/ar-coordinator.service.js';
 process.env.NODE_ENV='test';process.env.STRIPE_SECRET_KEY='sk_test_fake';process.env.WALLET_BOOKING_ENABLED='true';process.env.WALLET_EXTENDED_TEST_ENABLED='true';process.env.WALLET_EXTENDED_OPERATIONAL_TEST_ENABLED='true';
 
@@ -42,7 +43,7 @@ test('Wallet operational links and completed-ride capture (isolated synthetic Po
  CREATE TABLE popbus_attivazione_richieste(richiesta_id bigint,attiva boolean,attivazione_id bigint,indice_salita int,indice_discesa int);
  CREATE FUNCTION popbus_punti_operativi(r richieste_pop_bus) RETURNS boolean LANGUAGE sql AS $$ SELECT r.stato_territoriale='validato' $$;
  `);
- for(const name of ['001_ar_coordinamento','113_wallet_reservations','114_wallet_capture_integrity','115_wallet_global_spending_guard','116_ar_unified_payments','117_ar_operational_integrity','118_ar_quote_integrity','119_ar_payment_exclusivity','138_wallet_checkout_extended','139_wallet_extended_operational']){
+ for(const name of ['001_ar_coordinamento','113_wallet_reservations','114_wallet_capture_integrity','115_wallet_global_spending_guard','116_ar_unified_payments','117_ar_operational_integrity','118_ar_quote_integrity','119_ar_payment_exclusivity','138_wallet_checkout_extended','139_wallet_extended_operational','140_wallet_extended_shared_cancellation','141_wallet_extended_environment']){
   try{await db.exec(readFileSync(new URL('../migrations/'+name+'.sql',import.meta.url),'utf8'));}catch(e){console.log(JSON.stringify({name,position:e.position,internalPosition:e.internalPosition,detail:e.detail,where:e.where,code:e.code}));await db.close();throw Error(name+': '+e.message);}
  }
  const client={query:async(sql,params)=>{const x=await db.query(sql,params);return {...x,rows:x.rows.map(row=>Object.fromEntries(Object.entries(row).map(([k,v])=>[k,v!=null&&['importo_cents','catturato_cents','importo_autorizzato_cents','importo_autorizzabile_cents','importo_catturato_cents'].includes(k)?String(v):v]))),command:sql.trim().split(/\s/)[0],rowCount:x.rows.length||x.affectedRows||0}},release(){}};
@@ -54,13 +55,13 @@ test('Wallet operational links and completed-ride capture (isolated synthetic Po
  const model=realSource('utils/pricing.util.js',['ripartisciCondivisaModelloA'],{pool});
  const {inspectExtendedBookingQuoteTx}=await import('../services/payments/wallet-extended-operational.service.js');
  const commercial=async()=>({allowed:true});
- const bookingService=realSource('services/prenotazione/prenotazione.service.js',['prenotaCorsa'],{pool,lockCommercialVehicle:commercial,calcolaPicco,...pricing,...model,walletOperationalTestEnabled,inspectExtendedBookingQuoteTx,CacheManager:{corsa:{update(){}}}});
+ const bookingService=realSource('services/prenotazione/prenotazione.service.js',['prenotaCorsa'],{pool,lockCommercialVehicle:commercial,calcolaPicco,...pricing,...model,walletOperationalEnabled,inspectExtendedBookingQuoteTx,CacheManager:{corsa:{update(){}}}});
  const polyline=(await import('polyline')).default;
  const route=async(a,b)=>({polyline:polyline.encode([[a.lat,a.lon],[b.lat,b.lon]]),distanzaKm:10,durata:600});
  const core=realSource('services/corsa/corsa.service.js',['createCorsaFromPending','preparaCicloNccCondiviso'],{pool,lockCommercialVehicle:commercial,prenotazioneService:bookingService,getRouteGeometry:route,polyline,ngeohash:{encode:()=> 'synthetic'},CacheManager:{corsa:{update(){}}},upsertCorsa(){}});
  const deps={...core,...bookingService,lockCommercialVehicle:commercial,verificaSovrapposizioniVeicolo:async()=>({disponibile:true,nonVerificabili:[]}),verificaTrasferimentiVeicolo:async()=>({compatibile:true,nonVerificabili:[]}),assegnaConducente:async()=>{}};
  const noStripe=class{paymentIntents={retrieve(){throw Error('UNEXPECTED_STRIPE')},capture(){throw Error('UNEXPECTED_STRIPE')}}};
- const {toggleCorsa}=realSource('services/corsa/corse.service.js',['toggleCorsa'],{pool,Stripe:noStripe,lockCommercialVehicle:commercial,walletOperationalTestEnabled,inspectExtendedBookingQuoteTx,removeCorsa:async()=>{}});
+ const {toggleCorsa}=realSource('services/corsa/corse.service.js',['toggleCorsa'],{pool,Stripe:noStripe,lockCommercialVehicle:commercial,walletOperationalEnabled,inspectExtendedBookingQuoteTx,removeCorsa:async()=>{}});
  const make=(tipo,ar)=>({usaWallet:true,tipo,ar,tratte:(ar?[0,1]:[0]).map(i=>({ar_tratta:i?'ritorno':'andata',slot:{id:'synthetic-'+i,posti_richiesti:1,start_datetime:new Date(new Date().setUTCHours(10,0,0,0)+86400000+i*86400000).toISOString()},prezzo_cents:2000,massimo_cents:tipo==='popbus'?2500:2000}))});
  const input=(key,body,userId=1)=>({userId,key,body,quoteLegs:async({tratte})=>tratte,validateInTx:async(c,{quotes})=>quotes.map((l,i)=>({ar_tratta:l.ar_tratta,prezzo_cents:l.prezzo_cents,massimo_cents:l.massimo_cents,when:l.slot.start_datetime,quoteId:l.slot.id,count:1,pickup:{lat:39.9,lon:18.3},dropoff:{lat:40.6,lon:17.9},richiestaOrigine:{lat:39.9,lon:18.3},richiestaDestinazione:{lat:40.6,lon:17.9},veicoloId:i+1,corsaId:null,trattaId:null,startOffset:null,endOffset:null,startIndex:null,endIndex:null,distanzaKm:10,durataMinuti:10,baseCondivisa:18,percentualeCondivisa:50,deadline:new Date(Date.now()+3600000).toISOString(),deadlineHours:24,pixel:{livello_popbus:'L2',stato_territoriale:'provvisorio',origine_nodo_territoriale_id:1,destinazione_nodo_territoriale_id:2,origine_fermata_id:null,destinazione_fermata_id:null,fermate_catalogo:{livello:'L2',salita:{nome:'A'},discesa:{nome:'B'}}}}))});
  const close=key=>extendedWalletStatus(pool,{userId:1,key,cancel:true});
@@ -69,17 +70,17 @@ test('Wallet operational links and completed-ride capture (isolated synthetic Po
   // Fixture proves the financial bridge against real persistent booking rows;
   // it does NOT replace the separate driver acceptance integration test.
   return runTransactionWithRetry(pool,async c=>{
-   const w=(await c.query('SELECT * FROM wallet_checkout_extended WHERE id=$1',[id])).rows[0];const legs=(await c.query('SELECT * FROM wallet_extended_legs WHERE checkout_id=$1 ORDER BY ar_tratta',[id])).rows;
-   if(w.ar)await transitionArGroup(c,id,'in_attesa','pronto',1);
+   const w=(await c.query('SELECT * FROM wallet_checkout_extended WHERE id=$1',[id])).rows[0];const userId=Number(w.cliente_id);const legs=(await c.query('SELECT * FROM wallet_extended_legs WHERE checkout_id=$1 ORDER BY ar_tratta',[id])).rows;
+   if(w.ar)await transitionArGroup(c,id,'in_attesa','pronto',userId);
    const rides=[];
    for(let i=0;i<legs.length;i++){
     const l=legs[i],price=prices[i],ride=(await c.query("INSERT INTO corse(veicolo_id,tipo_corsa,stato,start_datetime) VALUES($1,$2,'prenotabile',$3) RETURNING id",[i+1,type==='popbus'?'riempimento':type,w.tratte[i].when])).rows[0].id;
-    const book=(await c.query('INSERT INTO prenotazioni(cliente_id,corsa_id,prezzo_totale,ar_group_id,ar_tratta,posti_richiesti) VALUES(1,$1,$2,$3,$4,1) RETURNING id',[ride,price,w.ar?id:null,w.ar?l.ar_tratta:null])).rows[0].id;
+    const book=(await c.query('INSERT INTO prenotazioni(cliente_id,corsa_id,prezzo_totale,ar_group_id,ar_tratta,posti_richiesti) VALUES($5,$1,$2,$3,$4,1) RETURNING id',[ride,price,w.ar?id:null,w.ar?l.ar_tratta:null,userId])).rows[0].id;
     if(l.pending_id)await c.query("UPDATE pending SET stato='accettata',corsa_id=$2 WHERE id=$1",[l.pending_id,ride]);
     else{const r=(await c.query('SELECT * FROM richieste_pop_bus WHERE id=$1',[l.popbus_id])).rows[0];await inspectExtendedPopbusAuthorizationTx(c,r,price);await bindExtendedPopbusBookingTx(c,r,book,price);await c.query("UPDATE richieste_pop_bus SET stato='convertita',corsa_id=$2,stato_territoriale='validato' WHERE id=$1",[l.popbus_id,ride]);}
     if(l.pending_id)await c.query('UPDATE wallet_extended_legs SET booking_id=$2,operator_id=2,accepted_at=now() WHERE pending_id=$1',[l.pending_id,book]);rides.push(ride);
    }
-   if(w.ar)await transitionArGroup(c,id,'pronto','confermato',1);return rides;
+   if(w.ar)await transitionArGroup(c,id,'pronto','confermato',userId);return rides;
   });
  };
  try{
@@ -128,6 +129,19 @@ test('Wallet operational links and completed-ride capture (isolated synthetic Po
    }
  });
 
+ await t.test('unconfirmed PopBus A/R cancellation dissolves both offers, preserves unrelated passenger request',async()=>{
+   const key=randomUUID(),r=await prepareExtendedWallet(pool,input(key,make('popbus',true)));const before=await b();const acts=[];
+   const unrelated=(await client.query("INSERT INTO richieste_pop_bus(cliente_id,stato,stato_territoriale,payment_intent_id,request_id) VALUES(2,'in_lavorazione','validato','pi_other_synthetic',$1) RETURNING id",[randomUUID()])).rows[0].id;
+   for(const [i,l] of r.prenotazioni.entries()){
+    const a=Number((await client.query("INSERT INTO popbus_attivazioni(stato,veicolo_id,autista_id,expires_at) VALUES('in_attesa_autista',$1,2,now()+interval '20 minutes') RETURNING id",[i+1])).rows[0].id);acts.push(a);
+    const o=(await client.query("INSERT INTO offerte_autisti(attivazione_id,autista_id,stato,expires_at) VALUES($1,2,'inviata',now()+interval '20 minutes') RETURNING id",[a])).rows[0].id;
+    await client.query("INSERT INTO popbus_ar_accettazioni(attivazione_id,offerta_id,veicolo_id,stato,expires_at) VALUES($1,$2,$3,'provvisoria',now()+interval '20 minutes')",[a,o,i+1]);
+    await client.query("UPDATE richieste_pop_bus SET stato='in_lavorazione' WHERE id=$1",[l.richiestaId]);await client.query('INSERT INTO popbus_attivazione_richieste VALUES($1,true,$2,0,1)',[l.richiestaId,a]);
+   }
+   await client.query('INSERT INTO popbus_attivazione_richieste VALUES($1,true,$2,0,1)',[unrelated,acts[0]]);
+   const x=await close(key);assert.equal(x.stato,'credito_rilasciato');assert.equal((await b()).balanceCents,before.balanceCents);assert.equal((await b()).reservedCents,0);assert.equal((await client.query('SELECT stato FROM richieste_pop_bus WHERE id=$1',[unrelated])).rows[0].stato,'in_attesa');assert.equal((await client.query("SELECT count(*)::int AS n FROM popbus_attivazioni WHERE id=ANY($1::bigint[]) AND stato='scaduta'",[acts])).rows[0].n,2);assert.equal((await client.query("SELECT count(*)::int AS n FROM popbus_ar_accettazioni WHERE attivazione_id=ANY($1::bigint[]) AND stato='rilasciata'",[acts])).rows[0].n,2);assert.equal((await close(key)).stato,'credito_rilasciato');
+ });
+
  await t.test('actual PopBus A/R provisional acceptance and atomic conversion with two synthetic formed offers',async()=>{
    process.env.POPBUS_CONDUCENTI_ENABLED='true';
    const {preflightTransazionaleAR}=await import('../services/popbus/v2/popbus-ar-transaction-preflight.service.js');
@@ -160,6 +174,17 @@ test('Wallet operational links and completed-ride capture (isolated synthetic Po
    assert.equal((await extendedWalletStatus(pool,{userId:1,key})).confermata,true);
    assert.equal((await toggleCorsa(final.corse[0].corsa.id,'start',2)).stato,'in_corso');assert.equal((await toggleCorsa(final.corse[0].corsa.id,'end',2)).stato,'completata');assert.equal((await settle(r.checkoutId)).waiting,true);
    assert.equal((await toggleCorsa(final.corse[1].corsa.id,'start',2)).stato,'in_corso');assert.equal((await toggleCorsa(final.corse[1].corsa.id,'end',2)).stato,'completata');const captured=await settle(r.checkoutId);assert.equal(captured.totalCents,4600);assert.equal(captured.releasedCents,400);assert.equal((await b()).reservedCents,0);delete process.env.POPBUS_CONDUCENTI_ENABLED;
+ });
+
+ await t.test('single passenger cancellation preserves other fares and records Turentu compensation only when shared mission completes',async()=>{
+   const key=randomUUID(),r=await prepareExtendedWallet(pool,input(key,make('condivisa',false)));const [ride]=await setupFixtureBookings(r.checkoutId,'condivisa',[17]);const other=(await client.query('INSERT INTO prenotazioni(cliente_id,corsa_id,prezzo_totale,posti_richiesti) VALUES(2,$1,12,1) RETURNING id',[ride])).rows[0].id;
+   const before=await b();const result=await adminCancelExtendedConfirmed(pool,{checkoutId:r.checkoutId,adminId:4,reason:'Annullamento individuale TEST'});
+   assert.equal(result.stato,'credito_rilasciato');assert.equal(result.compensazionePotenzialeCents,1445);assert.deepEqual(result.corseAnnullate,[]);assert.deepEqual(result.corseMantenute,[Number(ride)]);assert.equal((await b()).balanceCents,before.balanceCents);assert.equal((await b()).reservedCents,0);
+   assert.equal((await client.query('SELECT stato FROM corse WHERE id=$1',[ride])).rows[0].stato,'prenotabile');assert.equal((await client.query('SELECT wallet_extended_annullata FROM prenotazioni WHERE corsa_id=$1 AND cliente_id=1',[ride])).rows[0].wallet_extended_annullata,true);assert.equal((await client.query('SELECT wallet_extended_annullata FROM prenotazioni WHERE id=$1',[other])).rows[0].wallet_extended_annullata,false);assert.equal(Number((await client.query('SELECT prezzo_totale FROM prenotazioni WHERE id=$1',[other])).rows[0].prezzo_totale),12);
+   assert.equal(Number((await client.query('SELECT dovuto_cents FROM wallet_extended_compensazioni WHERE checkout_id=$1',[r.checkoutId])).rows[0].dovuto_cents),0);
+   await assert.rejects(client.query('UPDATE prenotazioni SET prezzo_totale=13 WHERE id=$1',[other]),/FARE_FROZEN/);await assert.rejects(client.query('INSERT INTO prenotazioni(cliente_id,corsa_id,prezzo_totale,posti_richiesti) VALUES(3,$1,1,1)',[ride]),/FARE_FROZEN/);
+   await client.query("UPDATE corse SET stato='completata' WHERE id=$1",[ride]);const liability=(await client.query('SELECT stato_compensazione,dovuto_cents FROM wallet_extended_compensazioni WHERE checkout_id=$1',[r.checkoutId])).rows[0];assert.equal(liability.stato_compensazione,'dovuta');assert.equal(Number(liability.dovuto_cents),1445);
+   assert.equal((await adminCancelExtendedConfirmed(pool,{checkoutId:r.checkoutId,adminId:4,reason:'Verifica idempotenza TEST'})).replay,true);assert.equal((await b()).balanceCents,before.balanceCents);
  });
 
  await t.test('confirmed whole checkout cancellation: admin identity, both rides before start, replay, full release',async()=>{
@@ -217,5 +242,27 @@ test('Wallet operational links and completed-ride capture (isolated synthetic Po
    assert.equal(captured.legs.reduce((n,x)=>n+x.commission+x.driver,0),sum);const accounting=await client.query('SELECT importo_cents,commissione_cents,autista_cents,operatore_id FROM wallet_extended_contabilita WHERE checkout_id=$1',[r.checkoutId]);assert.equal(accounting.rowCount,prices.length);assert.equal(accounting.rows.reduce((n,x)=>n+Number(x.importo_cents),0),sum);assert.ok(accounting.rows.every(x=>Number(x.operatore_id)===2&&Number(x.importo_cents)===Number(x.commissione_cents)+Number(x.autista_cents)));
  });
  }
+ await t.test('isolated LIVE-mode checkout: explicit readiness, scope switches, no TEST account, settlement survives checkout switch-off',async()=>{
+   const keys=['NODE_ENV','STRIPE_SECRET_KEY','WALLET_EXTENDED_LIVE_PROCESSING_ENABLED','WALLET_EXTENDED_LIVE_CHECKOUT_ENABLED','WALLET_EXTENDED_LIVE_PRIVATE_AR_ENABLED','WALLET_EXTENDED_LIVE_SHARED_ENABLED','WALLET_EXTENDED_LIVE_POPBUS_AR_ENABLED','POPBUS_BOOKING_ENABLED','POPBUS_WALLET_ENABLED','POPBUS_ADMIN_CANCELLATION_ENABLED','POPBUS_AR_FINALIZATION_ENABLED'];
+   const old=Object.fromEntries(keys.map(k=>[k,process.env[k]]));
+   try{
+    process.env.NODE_ENV='production';process.env.STRIPE_SECRET_KEY='sk_live_FAKE_ISOLATED_NO_EXTERNAL';for(const k of keys.slice(2))process.env[k]='true';
+    assert.equal(operationalMode(),null);assert.equal((await initializeWalletExtendedLiveReadiness(pool)).ready,true);assert.equal(operationalMode(),'LIVE');assert.deepEqual(liveScopes(),{privateAR:true,sharedSingle:true,sharedAR:true,popbusAR:true});
+    await client.query("INSERT INTO transazioni_wallet(utente_id,importo,tipo) VALUES(3,250,'synthetic_live_credit')");
+    await assert.rejects(prepareExtendedWallet(pool,input(randomUUID(),make('privata',true),1)),/COMMERCIAL_ACCOUNT_REQUIRED/);
+    process.env.WALLET_EXTENDED_LIVE_SHARED_ENABLED='false';await assert.rejects(prepareExtendedWallet(pool,input(randomUUID(),make('condivisa',true),3)),/SCOPE_DISABLED/);process.env.WALLET_EXTENDED_LIVE_SHARED_ENABLED='true';
+    for(const [type,ar] of [['privata',true],['condivisa',false],['condivisa',true],['popbus',true]]){
+     const key=randomUUID(),r=await prepareExtendedWallet(pool,input(key,make(type,ar),3));assert.equal(r.operativa,true);assert.equal(r.confermata,false);assert.equal((await client.query('SELECT ambiente_checkout FROM wallet_checkout_extended WHERE id=$1',[r.checkoutId])).rows[0].ambiente_checkout,'LIVE');
+     await assert.rejects(client.query("UPDATE wallet_checkout_extended SET ambiente_checkout='TEST' WHERE id=$1",[r.checkoutId]),/ENVIRONMENT_IMMUTABLE|IDENTITY_IMMUTABLE/);
+     let rides;if(type==='popbus'){rides=await setupFixtureBookings(r.checkoutId,type,[21,23]);}
+     else{if(ar)assert.equal((await acceptExtendedNccPending(pool,{pendingId:r.prenotazioni[0].pendingId,operatorId:2},deps)).confermata,false);const final=await acceptExtendedNccPending(pool,{pendingId:r.prenotazioni.at(-1).pendingId,operatorId:2},deps);assert.equal(final.confermata,true);rides=final.prenotazioni.map(p=>p.corsaId);}
+     process.env.WALLET_EXTENDED_LIVE_CHECKOUT_ENABLED='false';assert.equal(operationalMode(),'LIVE');assert.equal(liveScopes().privateAR,false);
+     for(const id of rides){if(type==='popbus')await client.query("UPDATE corse SET stato='completata' WHERE id=$1",[id]);else{await toggleCorsa(id,'start',2);await toggleCorsa(id,'end',2);}}
+     const done=await runTransactionWithRetry(pool,c=>settleExtendedCheckoutTx(c,r.checkoutId,3));assert.equal(done.captured,true);assert.equal((await getWalletBalance(client,3)).reservedCents,0);assert.equal((await client.query('SELECT * FROM wallet_extended_contabilita_live WHERE checkout_id=$1',[r.checkoutId])).rowCount,ar?2:1);
+     process.env.WALLET_EXTENDED_LIVE_CHECKOUT_ENABLED='true';
+    }
+    assert.equal((await client.query("SELECT count(*)::int AS count FROM wallet_extended_contabilita_live a JOIN wallet_checkout_extended w ON w.id=a.checkout_id WHERE w.ambiente_checkout<>'LIVE'")).rows[0].count,0);
+   }finally{for(const k of keys){if(old[k]===undefined)delete process.env[k];else process.env[k]=old[k];}}
+ });
  }finally{await db.close();}
 });

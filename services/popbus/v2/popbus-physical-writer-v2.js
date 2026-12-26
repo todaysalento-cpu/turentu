@@ -1,5 +1,6 @@
 import { lockCommercialVehicle } from '../../production-guard/production-guard.repository.js';
 import { ricaviPopbusPerRiempimento } from '../../../utils/maggiorazione-riempimento.js';
+import { operationalMode, accountMatchesMode } from '../../payments/wallet-extended-mode.service.js';
 import { walletOperationalTestEnabled,isExtendedWalletReference } from '../../payments/wallet-extended-operational.service.js';
 import { verificaPagamento } from './acceptance.js';
 import { assertCanaryCycle, validateCanaryScope } from './popbus-canary-scope.js';
@@ -585,7 +586,7 @@ export async function persistiCicloFisicoLiveInTransazioneV2({client,ciclo,now=D
 
 // TEST-only checked bundle: both offers persist in the caller's single transaction.
 export async function persistiBundleFisicoWalletARInTransazioneV2({client,cicli,now=Date.now(),costoAttesaOraEuro,altriCostiEuro,margineMinimoEuro}={}){
- if(!walletOperationalTestEnabled())fail('bundle Wallet A/R solo TEST');
+ if(!operationalMode())fail('bundle Wallet A/R non abilitato');
  if(!client?.query||!Array.isArray(cicli)||cicli.length!==2)fail('bundle A/R richiede due cicli');
  const ids=cicli.flatMap(c=>Array.isArray(c.richiestaIds)?c.richiestaIds.map(Number):[]);
  if(!ids.length||ids.some(x=>!Number.isSafeInteger(x)||x<=0)||new Set(ids).size!==ids.length)fail('bundle A/R richieste duplicate o invalide');
@@ -598,8 +599,8 @@ export async function persistiBundleFisicoWalletARInTransazioneV2({client,cicli,
  for(const r of locked.rows)if(r.ar_vincolata===true&&isExtendedWalletReference(r.payment_intent_id)){if(!r.ar_group_id)fail('bundle A/R gruppo mancante');groups.add(r.ar_group_id);walletIds.add(Number(r.id));}
  if(groups.size===0)fail('bundle A/R senza checkout Wallet');
  for(const g of [...groups].sort()){
-   const group=await client.query("SELECT r.id,r.ar_tratta,r.stato,r.corsa_id,w.operativa,w.stato AS wallet_stato,u.ambiente_operativo FROM public.richieste_pop_bus r JOIN public.wallet_checkout_extended w ON w.id=r.ar_group_id JOIN public.utente u ON u.id=w.cliente_id WHERE r.ar_group_id=$1 AND r.ar_vincolata IS TRUE ORDER BY r.id FOR UPDATE OF r,w NOWAIT",[g]);
-   if(group.rowCount!==2||group.rows.some(r=>!walletIds.has(Number(r.id))||r.stato!=='in_attesa'||r.corsa_id!=null||r.operativa!==true||r.wallet_stato!=='riservata'||r.ambiente_operativo!=='test')||new Set(group.rows.map(r=>r.ar_tratta)).size!==2)fail('bundle A/R incompleto');
+   const group=await client.query("SELECT r.id,r.ar_tratta,r.stato,r.corsa_id,w.operativa,w.stato AS wallet_stato,COALESCE(to_jsonb(w)->>'ambiente_checkout','TEST') AS ambiente_checkout,u.ambiente_operativo,u.eliminato_il FROM public.richieste_pop_bus r JOIN public.wallet_checkout_extended w ON w.id=r.ar_group_id JOIN public.utente u ON u.id=w.cliente_id WHERE r.ar_group_id=$1 AND r.ar_vincolata IS TRUE ORDER BY r.id FOR UPDATE OF r,w NOWAIT",[g]);
+   if(group.rowCount!==2||group.rows.some(r=>!walletIds.has(Number(r.id))||r.stato!=='in_attesa'||r.corsa_id!=null||r.operativa!==true||r.wallet_stato!=='riservata'||r.ambiente_checkout!==operationalMode()||!accountMatchesMode(r,operationalMode()))||new Set(group.rows.map(r=>r.ar_tratta)).size!==2)fail('bundle A/R incompleto');
  }
  const arBundle={capability:AR_BUNDLE_INTERNAL,ids:walletIds};
  const results=[];

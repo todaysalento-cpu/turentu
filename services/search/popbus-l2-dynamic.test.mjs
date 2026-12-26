@@ -448,7 +448,7 @@ test('checkout reale simulato: preautorizzazione manuale e blocchi DB con e senz
 
   const rideSource=readFileSync(new URL('../corsa/corse.service.js',import.meta.url),'utf8')
     .replace(/^import\s+[\s\S]*?\s+from\s+['"][^'"]+['"];\s*$/gm,'').replace(/export (async )?function /g,(_,a)=>a?'async function ':'function ');
-  const rideDeps={pool,Stripe:safeStripe,lockCommercialVehicle:async()=>({allowed:true}),inspectPopbusHoldAtEndTx,capturePopbusHoldAtEndTx,
+  const rideDeps={pool,Stripe:safeStripe,lockCommercialVehicle:async()=>({allowed:true}),inspectPopbusHoldAtEndTx,capturePopbusHoldAtEndTx,walletOperationalEnabled:()=>false,
     removeCorsa:noop,console:{log:noop,error:noop,info:noop}};
   const toggle=new Function(...Object.keys(rideDeps),rideSource+'\nreturn toggleCorsa;')(...Object.values(rideDeps));
   assert.equal((await toggle(ride.id,'start',8)).stato,'in_corso');

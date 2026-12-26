@@ -5,6 +5,7 @@ import {
 
 import Stripe from 'stripe';
 import { startTerritorio,expirePopbusWalletHolds } from './services/popbus/v2/territorio.js';
+import { initializeWalletExtendedLiveReadiness, operationalMode } from './services/payments/wallet-extended-mode.service.js';
 import { initializePopbusWalletReadiness } from './services/payments/popbus-wallet-rollout.js';
 import { startAccountRemovals } from './services/auth/account-removals.service.js';
 import { startCampaignWorker } from './services/notifications/campaign-worker.service.js';
@@ -207,6 +208,7 @@ const startServer = async () => {
     }
 
     const popbusWalletReadiness=await initializePopbusWalletReadiness(pool);
+    if(process.env.WALLET_EXTENDED_LIVE_PROCESSING_ENABLED==='true'){const extended=await initializeWalletExtendedLiveReadiness(pool);console.log('[WALLET EXTENDED LIVE READINESS]',extended.ready?'ready':'schema_incomplete');}
     if(process.env.POPBUS_WALLET_ENABLED==='true') console.log('[POPBUS WALLET READINESS]',popbusWalletReadiness.reason);
 
     flowRegistry.register(onboardingFlow);
@@ -247,7 +249,7 @@ const startServer = async () => {
       try{
 
         await cleanupExpiredWallet(pool);
-        if(process.env.NODE_ENV==='test'&&process.env.WALLET_EXTENDED_OPERATIONAL_TEST_ENABLED==='true'){
+        if(operationalMode()!==null){
           const {reconcileExtendedWallet}=await import('./services/payments/wallet-extended-operational.service.js');
           const {expireExtendedWallet}=await import('./services/payments/wallet-checkout-extended.service.js');
           await expireExtendedWallet(pool);

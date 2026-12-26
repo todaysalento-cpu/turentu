@@ -1,5 +1,6 @@
 // Operative NCC acceptance for an exact Wallet checkout; only synthetic TEST accounts.
-import {walletOperationalTestEnabled,failOperational,assertOperationalTestAccount} from '../payments/wallet-extended-operational.service.js';
+import {walletOperationalEnabled,failOperational,assertOperationalAccount} from '../payments/wallet-extended-operational.service.js';
+import {assertSessionMode} from '../payments/wallet-extended-mode.service.js';
 import {lockWalletUser} from '../payments/wallet-balance.service.js';
 import {decimalToCents} from '../payments/money.service.js';
 import {runTransactionWithRetry} from '../payments/transaction-retry.service.js';
@@ -58,16 +59,16 @@ async function existingRide(client,p,vehicle,deps){
  return {corsa,bookingId:booking.id};
 }
 export async function acceptExtendedNccPending(pool,{pendingId,operatorId,choice=null},testDeps=null){
- if(!walletOperationalTestEnabled())fail('WALLET_EXTENDED_OPERATIONAL_DISABLED',503);
+ if(!walletOperationalEnabled())fail('WALLET_EXTENDED_OPERATIONAL_DISABLED',503);
  pendingId=pos(pendingId);operatorId=pos(operatorId);
  const deps=testDeps??{...await import('../corsa/corsa.service.js'),...await import('../prenotazione/prenotazione.service.js'),...await import('./vehicle-commitments.service.js'),...await import('../conducenti/assegnazioni.service.js'),lockCommercialVehicle};
  return runTransactionWithRetry(pool,async client=>{
    const initial=await client.query('SELECT w.id,w.cliente_id FROM public.wallet_checkout_extended w JOIN public.wallet_extended_legs l ON l.checkout_id=w.id WHERE l.pending_id=$1',[pendingId]);
    if(initial.rowCount!==1)fail('WALLET_EXTENDED_PENDING_NOT_FOUND',404);
    const id=initial.rows[0].id, userId=Number(initial.rows[0].cliente_id);
-   await lockWalletUser(client,userId);await assertOperationalTestAccount(client,userId);
+   await lockWalletUser(client,userId);await assertOperationalAccount(client,userId);
    const wr=await client.query("SELECT * FROM public.wallet_checkout_extended WHERE id=$1 AND cliente_id=$2 AND operativa FOR UPDATE",[id,userId]);if(wr.rowCount!==1)fail('WALLET_EXTENDED_SESSION_NOT_FOUND');
-   const row=wr.rows[0];if(row.tipo==='popbus'||row.stato==='rilasciata')fail('WALLET_EXTENDED_PENDING_NOT_AVAILABLE');
+   const row=wr.rows[0];assertSessionMode(row);if(row.tipo==='popbus'||row.stato==='rilasciata')fail('WALLET_EXTENDED_PENDING_NOT_AVAILABLE');
    const links=await client.query('SELECT l.*,p.veicolo_id,v.driver_id FROM public.wallet_extended_legs l JOIN public.pending p ON p.id=l.pending_id JOIN public.veicolo v ON v.id=p.veicolo_id WHERE l.checkout_id=$1 ORDER BY l.pending_id FOR UPDATE OF l',[id]);
    const selected=links.rows.find(x=>Number(x.pending_id)===pendingId);
    if(!selected||Number(selected.driver_id)!==operatorId)fail('WALLET_EXTENDED_OPERATOR_NOT_AUTHORIZED',403);

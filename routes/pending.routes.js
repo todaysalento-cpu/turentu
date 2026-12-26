@@ -1,3 +1,4 @@
+import {walletOperationalEnabled} from '../services/payments/wallet-extended-operational.service.js';
 import express from 'express';
 import Stripe from 'stripe';
 import { pool } from '../db/db.js';
@@ -43,7 +44,7 @@ router.get('/autista/:veicolo_id', async (req, res) => {
                 id, veicolo_id, cliente_id, start_datetime, durata, posti_richiesti, tipo_corsa, created_at, expires_at, stato, 
                 COALESCE(prezzo, 0)::float AS prezzo, ar_group_id,ar_tratta,ar_vincolata,
                 CASE WHEN ar_vincolata THEN EXISTS(SELECT 1 FROM public.ar_accettazioni aa WHERE aa.pending_id=pending.id AND aa.stato='provvisoria' AND aa.expires_at>now()) ELSE false END AS accettazione_provvisoria,
-                ${process.env.NODE_ENV==='test'&&process.env.WALLET_EXTENDED_OPERATIONAL_TEST_ENABLED==='true'?"EXISTS(SELECT 1 FROM public.wallet_extended_legs l WHERE l.pending_id=pending.id AND l.operator_id IS NOT NULL AND l.booking_id IS NULL)":'false'} AS wallet_accettazione_provvisoria,
+                ${walletOperationalEnabled()?"EXISTS(SELECT 1 FROM public.wallet_extended_legs l WHERE l.pending_id=pending.id AND l.operator_id IS NOT NULL AND l.booking_id IS NULL)":'false'} AS wallet_accettazione_provvisoria,
                 posti_totali, posti_disponibili, payment_intent_id, request_id, corsa_id, distanza,
                 CASE 
                     WHEN origine_address IS NULL OR origine_address LIKE '%POINT%' OR origine_address LIKE '%(%' OR origine_address = '' 

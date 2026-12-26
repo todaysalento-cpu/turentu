@@ -1,3 +1,4 @@
+import {operationalMode,liveCheckoutEnabled,liveScopes} from '../services/payments/wallet-extended-mode.service.js';
 import {walletExtendedTestEnabled,prepareExtendedWallet,extendedWalletStatus} from '../services/payments/wallet-checkout-extended.service.js';
 
 import {
@@ -1479,7 +1480,7 @@ function popbusArCheckoutEnabled() {
 /** Wallet checkout extended, intentionally TEST-only. No operational ride is published here. */
 router.get('/wallet/extended/capabilities', (req,res)=>{
  res.set('Cache-Control','no-store');
- return res.json({enabled:walletExtendedTestEnabled(),mode:'TEST',operativa:process.env.WALLET_EXTENDED_OPERATIONAL_TEST_ENABLED==='true'&&walletExtendedTestEnabled()});
+ const mode=operationalMode()??'TEST';return res.json({enabled:mode==='LIVE'?liveCheckoutEnabled():walletExtendedTestEnabled(),mode,operativa:operationalMode()!==null,...(mode==='LIVE'?{scopes:liveScopes()}:{})});
 });
 router.post('/wallet/extended/prepare',authMiddleware,async(req,res)=>{
  res.set('Cache-Control','no-store');

@@ -1,5 +1,6 @@
 
-import {walletOperationalTestEnabled,assertOperationalTestAccount,materializeWalletRequestsTx,getOperationalLegs,cancelOperationalRequestsTx} from './wallet-extended-operational.service.js';
+import {operationalMode,liveCheckoutEnabled,liveScopeEnabled,assertSessionMode} from './wallet-extended-mode.service.js';
+import {walletOperationalEnabled,assertOperationalAccount,materializeWalletRequestsTx,getOperationalLegs,cancelOperationalRequestsTx} from './wallet-extended-operational.service.js';
 import {randomUUID} from 'node:crypto';
 import {lockCommercialAccountTx} from '../auth/active-account-lock.service.js';
 import {bookingRequestHash,validateBookingIdempotencyKey} from './booking-idempotency.service.js';
@@ -36,7 +37,7 @@ async function aborted(client,userId,key){const x=await client.query('SELECT 1 F
 async function noHoldReceipt(client,userId,key){const b=await getWalletBalance(client,userId);return {checkoutId:null,idempotencyKey:key,stato:'annullata_non_creata',creditoRiservato:false,pagatoConWallet:false,confermata:false,operativa:false,importoRiservato:0,saldoDisponibile:b.availableCents/100};}
 async function closeTx(client,row){
  if(row.stato==='rilasciata')return status(client,row);if(row.stato==='catturata')fail('WALLET_EXTENDED_ALREADY_CAPTURED');
- if(row.operativa)await cancelOperationalRequestsTx(client,row);
+ if(row.operativa){assertSessionMode(row);await cancelOperationalRequestsTx(client,row);}
  const userId=Number(row.cliente_id);
  if(row.ar){const group=await client.query('SELECT stato FROM public.ar_gruppi WHERE id=$1 FOR UPDATE',[row.id]);await transitionArGroup(client,row.id,group.rows[0].stato,'annullamento_richiesto',userId);}
  await releaseWallet(client,{userId,reservationId:row.riserva_id});
@@ -52,24 +53,26 @@ async function closeTx(client,row){
 export async function extendedWalletStatus(pool,{userId,key,cancel=false}){
  key=validateBookingIdempotencyKey(key);
  return runTransactionWithRetry(pool,async client=>{
+   const lock=await client.query('SELECT pg_try_advisory_xact_lock(734021,1) AS ok');if(lock.rows[0]?.ok!==true)fail('WALLET_EXTENDED_FORMATION_BUSY');
    await lockWalletUser(client,userId);
-   const row=await find(client,userId,key);if(!row){if(cancel&&!walletExtendedTestEnabled())fail('WALLET_EXTENDED_TEST_DISABLED',503);if(cancel)await client.query('INSERT INTO public.wallet_extended_abort(cliente_id,idempotency_key) VALUES($1,$2) ON CONFLICT DO NOTHING',[userId,key]);if(await aborted(client,userId,key))return noHoldReceipt(client,userId,key);fail('WALLET_EXTENDED_NOT_FOUND',404);}
+   const row=await find(client,userId,key);if(!row){if(cancel&&!walletExtendedTestEnabled()&&operationalMode()!=='LIVE')fail('WALLET_EXTENDED_TEST_DISABLED',503);if(cancel)await client.query('INSERT INTO public.wallet_extended_abort(cliente_id,idempotency_key) VALUES($1,$2) ON CONFLICT DO NOTHING',[userId,key]);if(await aborted(client,userId,key))return noHoldReceipt(client,userId,key);fail('WALLET_EXTENDED_NOT_FOUND',404);}
    const receipt=await status(client,row);return cancel||(row.stato==='riservata'&&!receipt.confermata&&Date.parse(row.expires_at)<=Date.now())?closeTx(client,row):receipt;
  });
 }
 export async function prepareExtendedWallet(pool,{userId,key,body,quoteLegs,validateInTx}){
- if(!walletExtendedTestEnabled())fail('WALLET_EXTENDED_TEST_DISABLED',503);
+ const live=operationalMode()==='LIVE';if(!walletExtendedTestEnabled()&&!live)fail('WALLET_EXTENDED_TEST_DISABLED',503);
  key=validateBookingIdempotencyKey(key);
  const {type,ar,tratte}=validateExtendedRequest(body),hash=bookingRequestHash(body);
  // Recovery happens before requoting an intent already recorded.
- const prior=await runTransactionWithRetry(pool,async c=>{await lockWalletUser(c,userId);if(await aborted(c,userId,key))return noHoldReceipt(c,userId,key);const row=await find(c,userId,key);if(!row)return null;if(row.request_hash!==hash)fail('WALLET_EXTENDED_IDEMPOTENCY_CONFLICT');return row.stato==='riservata'&&!row.operativa&&Date.parse(row.expires_at)<=Date.now()?closeTx(c,row):status(c,row);});
+ const prior=await runTransactionWithRetry(pool,async c=>{await lockWalletUser(c,userId);if(await aborted(c,userId,key))return noHoldReceipt(c,userId,key);const row=await find(c,userId,key);if(!row)return null;if(row.request_hash!==hash)fail('WALLET_EXTENDED_IDEMPOTENCY_CONFLICT');if(row.operativa)assertSessionMode(row);return row.stato==='riservata'&&!row.operativa&&Date.parse(row.expires_at)<=Date.now()?closeTx(c,row):status(c,row);});
  if(prior)return {...prior,replay:true};
+ if(live&&!liveScopeEnabled(type,ar))fail('WALLET_EXTENDED_LIVE_SCOPE_DISABLED',503);
  const quotes=await quoteLegs({type,ar,tratte});
  return runTransactionWithRetry(pool,async c=>{
-   const operational=walletOperationalTestEnabled();if(operational)await assertOperationalTestAccount(c,userId);else await lockCommercialAccountTx(c,userId);
+   const operational=walletOperationalEnabled();if(operational)await assertOperationalAccount(c,userId);else await lockCommercialAccountTx(c,userId);
    if(await aborted(c,userId,key))return {...await noHoldReceipt(c,userId,key),replay:true};
    const again=await find(c,userId,key);
-   if(again){if(again.request_hash!==hash)fail('WALLET_EXTENDED_IDEMPOTENCY_CONFLICT');return {...(again.stato==='riservata'&&!again.operativa&&Date.parse(again.expires_at)<=Date.now()?await closeTx(c,again):await status(c,again)),replay:true};}
+   if(again){if(again.operativa)assertSessionMode(again);if(again.request_hash!==hash)fail('WALLET_EXTENDED_IDEMPOTENCY_CONFLICT');return {...(again.stato==='riservata'&&!again.operativa&&Date.parse(again.expires_at)<=Date.now()?await closeTx(c,again):await status(c,again)),replay:true};}
    // Do not allow this test checkout to create another hold when a prior one is unresolved.
    const active=await c.query("SELECT * FROM public.wallet_checkout_extended WHERE cliente_id=$1 AND stato='riservata' ORDER BY id FOR UPDATE",[userId]);
    for(const old of active.rows){if(Date.parse(old.expires_at)>Date.now()||old.operativa)fail('WALLET_EXTENDED_PREVIOUS_ACTIVE');await closeTx(c,old);}
@@ -85,13 +88,13 @@ export async function prepareExtendedWallet(pool,{userId,key,body,quoteLegs,vali
    }else{
      const result=await reserveWallet(c,{userId,service:'shared_single',referenceId:id,amountCents:amount});reservation=result.reservation.id;
    }
-   const inserted=await c.query(operational?"INSERT INTO public.wallet_checkout_extended(id,cliente_id,idempotency_key,request_hash,tipo,ar,ar_group_id,riserva_id,importo_cents,tratte,expires_at,operativa) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,true) RETURNING *":"INSERT INTO public.wallet_checkout_extended(id,cliente_id,idempotency_key,request_hash,tipo,ar,ar_group_id,riserva_id,importo_cents,tratte,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11) RETURNING *",[id,userId,key,hash,type,ar,ar?id:null,reservation,amount,JSON.stringify(validated),expiresAt.toISOString()]);
+   const inserted=await c.query(live?"INSERT INTO public.wallet_checkout_extended(id,cliente_id,idempotency_key,request_hash,tipo,ar,ar_group_id,riserva_id,importo_cents,tratte,expires_at,operativa,ambiente_checkout) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,true,'LIVE') RETURNING *":operational?"INSERT INTO public.wallet_checkout_extended(id,cliente_id,idempotency_key,request_hash,tipo,ar,ar_group_id,riserva_id,importo_cents,tratte,expires_at,operativa) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,true) RETURNING *":"INSERT INTO public.wallet_checkout_extended(id,cliente_id,idempotency_key,request_hash,tipo,ar,ar_group_id,riserva_id,importo_cents,tratte,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11) RETURNING *",[id,userId,key,hash,type,ar,ar?id:null,reservation,amount,JSON.stringify(validated),expiresAt.toISOString()]);
    if(inserted.rowCount!==1)fail('WALLET_EXTENDED_SESSION_FAILED');
    if(operational)await materializeWalletRequestsTx(c,inserted.rows[0]);
    return {...await status(c,inserted.rows[0]),replay:false};
  });
 }
 export async function expireExtendedWallet(pool){
- const rows=await pool.query(walletOperationalTestEnabled()?"SELECT w.cliente_id,w.idempotency_key FROM public.wallet_checkout_extended w WHERE w.stato='riservata' AND w.expires_at<=now() AND NOT EXISTS(SELECT 1 FROM public.wallet_extended_legs l WHERE l.checkout_id=w.id AND l.booking_id IS NOT NULL) ORDER BY w.expires_at LIMIT 100":"SELECT cliente_id,idempotency_key FROM public.wallet_checkout_extended WHERE stato='riservata' AND expires_at<=now() ORDER BY expires_at LIMIT 100");
- let released=0;for(const row of rows.rows){try{const result=await extendedWalletStatus(pool,{userId:Number(row.cliente_id),key:row.idempotency_key});if(result.stato==='credito_rilasciato')released++;}catch(e){if(!String(e.code??e.message).includes('RECONCILIATION'))throw e;}}return released;
+ const rows=await pool.query(walletOperationalEnabled()?"SELECT w.cliente_id,w.idempotency_key FROM public.wallet_checkout_extended w WHERE COALESCE(to_jsonb(w)->>'ambiente_checkout','TEST')=$1 AND w.stato='riservata' AND w.expires_at<=now() AND NOT EXISTS(SELECT 1 FROM public.wallet_extended_legs l WHERE l.checkout_id=w.id AND l.booking_id IS NOT NULL) ORDER BY w.expires_at LIMIT 100":"SELECT cliente_id,idempotency_key FROM public.wallet_checkout_extended WHERE stato='riservata' AND expires_at<=now() ORDER BY expires_at LIMIT 100",walletOperationalEnabled()?[operationalMode()]:[]);
+ let released=0;for(const row of rows.rows){try{const result=await extendedWalletStatus(pool,{userId:Number(row.cliente_id),key:row.idempotency_key});if(result.stato==='credito_rilasciato')released++;}catch(e){if(!['WALLET_EXTENDED_FORMATION_BUSY','WALLET_EXTENDED_POPBUS_CANCEL_RECONCILIATION'].includes(e.code)&&!['55P03','40P01','40001'].includes(e.code))console.error('[WALLET EXTENDED EXPIRY]',e.code??e.message);}}return released;
 }

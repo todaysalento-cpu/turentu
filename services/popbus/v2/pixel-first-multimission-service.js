@@ -28,6 +28,7 @@ import { preparaCandidatiFisiciMultimissione } from './popbus-physical-multimiss
 import { selezionaCicliFisiciShadow } from './popbus-physical-cycle-selector.js';
 import { diagnosticaFinestreCandidatiFisiciShadow } from './popbus-physical-candidates-time-shadow.js';
 import { diagnosticaCoppieFisicheTemporaliShadow } from './popbus-physical-pairs-time-shadow.js';
+import { operationalMode, liveScopeEnabled } from '../../payments/wallet-extended-mode.service.js';
 import { walletOperationalTestEnabled } from '../../payments/wallet-extended-operational.service.js';
 import {walletArCycleEligible,selectWalletArPhysicalBundle} from './wallet-ar-physical-bundle-selector.js';
 import {persistiBundleFisicoWalletARInTransazioneV2} from './popbus-physical-writer-v2.js';
@@ -936,8 +937,8 @@ export async function processaPixelFirstMultimissione({
           await new Promise(resolve=>setImmediate(resolve));
           ultimoRilascioEventLoop = performance.now();
         };
-        const walletBundleTest=mode==='LIVE'&&!canary&&walletOperationalTestEnabled();
-        const walletIds=walletBundleTest?new Set((await reader.query("SELECT r.id FROM public.richieste_pop_bus r JOIN public.wallet_checkout_extended w ON w.id=r.ar_group_id JOIN public.utente u ON u.id=w.cliente_id WHERE r.ar_vincolata IS TRUE AND r.stato='in_attesa' AND r.payment_intent_id LIKE 'wext:%' AND w.operativa AND w.stato='riservata' AND u.ambiente_operativo='test'")).rows.map(r=>Number(r.id))):new Set();
+        const walletBundleTest=mode==='LIVE'&&!canary&&(walletOperationalTestEnabled()||operationalMode()==='LIVE');
+        const walletIds=walletBundleTest?new Set((await reader.query("SELECT r.id FROM public.richieste_pop_bus r JOIN public.wallet_checkout_extended w ON w.id=r.ar_group_id JOIN public.utente u ON u.id=w.cliente_id WHERE r.ar_vincolata IS TRUE AND r.stato='in_attesa' AND r.payment_intent_id LIKE 'wext:%' AND w.operativa AND w.stato='riservata' AND COALESCE(to_jsonb(w)->>'ambiente_checkout','TEST')=$1 AND (($1='TEST' AND u.ambiente_operativo='test') OR ($1='LIVE' AND u.ambiente_operativo IN ('produzione','non_classificato')))",[operationalMode()])).rows.map(r=>Number(r.id))):new Set();
         selezioneFisica = await selezionaCicliFisiciShadow({
           ...(walletBundleTest?{maxRisultati:500}:{}),
           contrattoRoutingFisicoV2: true,

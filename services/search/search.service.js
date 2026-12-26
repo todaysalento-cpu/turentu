@@ -483,7 +483,7 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
         if (tratta.stato_temporale === 'flessibile' && tratta.direzione !== 'ritorno') return null;
         const corsa = CacheStore.corseCache.get(Number(tratta.corsa_id));
         if (!corsa || !commercialIds.has(Number(corsa.veicolo_id))) return null;
-        if (corsa.tipo_corsa !== 'condivisa' || corsa.stato !== 'prenotabile') return null;
+        if (corsa.tipo_corsa !== 'condivisa' || corsa.stato !== 'prenotabile' || corsa.wallet_extended_frozen === true) return null;
         return {
             ...corsa,
             tratta_id: Number(tratta.id),
@@ -534,6 +534,9 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
     const modelloAMap = new Map();
 
     if (corsaIds.length) {
+        const {rows:frozenRows}=await pool.query("SELECT id FROM public.corse c WHERE id=ANY($1::int[]) AND COALESCE((to_jsonb(c)->>'wallet_extended_frozen')::boolean,false)",[corsaIds]);
+        const frozenIds=new Set(frozenRows.map(c=>Number(c.id)));
+        for(let i=corseCandidate.length-1;i>=0;i--)if(frozenIds.has(Number(corseCandidate[i].id)))corseCandidate.splice(i,1);
         const { rows: allPrenotazioni } = await pool.query(`
             SELECT corsa_id, tratta_id, id, km_utente, posti_richiesti,
                    start_offset, end_offset, start_index_polyline, end_index_polyline

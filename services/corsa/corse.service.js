@@ -1,4 +1,4 @@
-import {walletOperationalTestEnabled,inspectExtendedBookingQuoteTx} from '../payments/wallet-extended-operational.service.js';
+import {walletOperationalEnabled,inspectExtendedBookingQuoteTx} from '../payments/wallet-extended-operational.service.js';
 import { contabilizzaPagamento } from '../payments/contabilizzazione.service.js';
 import { inspectPrivateWalletSettlementTx } from '../payments/wallet-settlement-guard.service.js';
 import { inspectPopbusHoldAtEndTx,capturePopbusHoldAtEndTx } from '../payments/popbus-wallet-settlement.service.js';
@@ -59,7 +59,7 @@ export async function getCorseByAutista(driver_id, status = 'tutte') {
         ) AS prenotazioni
       FROM public.corse c
       JOIN public.veicolo v ON c.veicolo_id = v.id
-      LEFT JOIN public.prenotazioni p ON p.corsa_id = c.id
+      LEFT JOIN public.prenotazioni p ON p.corsa_id = c.id AND NOT COALESCE((to_jsonb(p)->>'wallet_extended_annullata')::boolean,false)
       WHERE v.driver_id = $1
     `;
     const params = [driver_id];
@@ -159,10 +159,10 @@ export async function toggleCorsa(corsa_id, action, utenteId) {
     }
     const corsa = corsaRes.rows[0];
     const extendedIds=new Set();
-    if(process.env.WALLET_EXTENDED_OPERATIONAL_TEST_ENABLED==='true'&&walletOperationalTestEnabled()){
-      const ext=await client.query("SELECT l.booking_id,pr.prezzo_totale FROM public.wallet_extended_legs l JOIN public.prenotazioni pr ON pr.id=l.booking_id WHERE pr.corsa_id=$1",[corsa_id]);
+    if(walletOperationalEnabled()){
+      const ext=await client.query("SELECT l.booking_id,pr.prezzo_totale,EXISTS(SELECT 1 FROM public.wallet_extended_shared_cancellations s WHERE s.booking_id=l.booking_id) AS annullata FROM public.wallet_extended_legs l JOIN public.prenotazioni pr ON pr.id=l.booking_id WHERE pr.corsa_id=$1",[corsa_id]);
       for(const row of ext.rows){
-        if(!await inspectExtendedBookingQuoteTx(client,Number(row.booking_id),Number(corsa_id),Math.round(Number(row.prezzo_totale)*100)))throw Error('WALLET_EXTENDED_RIDE_COVERAGE_INVALID');
+        if(!row.annullata&&!await inspectExtendedBookingQuoteTx(client,Number(row.booking_id),Number(corsa_id),Math.round(Number(row.prezzo_totale)*100)))throw Error('WALLET_EXTENDED_RIDE_COVERAGE_INVALID');
         extendedIds.add(Number(row.booking_id));
       }
     }

@@ -13,7 +13,7 @@ router.get('/cliente/prenotazioni', authMiddleware, async (req, res) => {
     // 🔹 Prenotazioni confermate
     const prenotazioniRes = await pool.query(
       `SELECT 
-         pr.id, pr.corsa_id, pr.cliente_id, pr.posti_richiesti, pr.prezzo_totale, c.stato AS corsa_stato
+         pr.id, pr.corsa_id, pr.cliente_id, pr.posti_richiesti, pr.prezzo_totale, CASE WHEN COALESCE((to_jsonb(pr)->>'wallet_extended_annullata')::boolean,false) THEN 'annullata' ELSE c.stato END AS corsa_stato
        FROM prenotazioni pr JOIN corse c ON c.id=pr.corsa_id
        WHERE pr.cliente_id=$1
        ORDER BY pr.id DESC`,

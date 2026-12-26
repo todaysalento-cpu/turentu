@@ -1,5 +1,6 @@
 import { nodiDomanda } from './popbus-nodi-domanda.js';
 import { cercaL1Domanda, l1DemandEnabled } from './popbus-l1-demand.service.js';
+import { cercaEventoDomanda, eventoDemandEnabled } from './popbus-event-demand.service.js';
 import { cercaL2Dinamico, l2DynamicEnabled, l2SearchRadius, L2_COLLECTION_ACCESS_MS } from './popbus-l2-dynamic.service.js';
 import { classePercorrenza, QUALITA_PERCORRENZA } from '../popbus/v2/model.js';
 import { getDurataDistanza } from '../../utils/maps.util.js';
@@ -77,6 +78,7 @@ export async function cercaLivelli({pool,origine,destinazione,distanzaKm,durataM
       confirmed(b)-confirmed(a) || a.durata_totale_minuti-b.durata_totale_minuti).slice(0,1);
   }
   if(l1Demand && !pairs.length) return cercaL1Domanda({pool,origine,destinazione,distanzaKm,durataMs,partenza,eventoId});
+  if(eventoId!=null && eventoDemandEnabled() && !pairs.length) return cercaEventoDomanda({pool,origine,destinazione,distanzaKm,durataMs,partenza,eventoId,verso});
   return pairs;
 }
 

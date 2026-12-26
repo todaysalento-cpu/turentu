@@ -1349,17 +1349,18 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
                     ...(pair.livello ? [pair.livello, richiesta.evento_id, versoEvento, salita.nome, discesa.nome] : []),
                     ...(strictL1 ? [pair.stato_territoriale, salita.verificata, discesa.verificata] : []),
                     ...(pair.l2_dinamica ? ['l2_dinamica', pair.richiesta] : []),
-                    ...(pair.l1_dinamica ? ['l1_dinamica', pair.richiesta] : [])
+                    ...(pair.l1_dinamica ? ['l1_dinamica', pair.richiesta] : []),
+                    ...(pair.evento_dinamico ? ['evento_dinamico', pair.richiesta] : [])
                 ])).digest('hex').slice(0, 16);
                 risultatiFinali.push({
                     ...virtualPopSlot,
                     id: `virtual_pop_catalogo_${key}`,
                     origine_nodo_territoriale_id: salita.nodo_territoriale_id,
                     destinazione_nodo_territoriale_id: discesa.nodo_territoriale_id,
-                    fermate_pixel_popbus: { salita, discesa, ...(pair.l2_dinamica && {l2_dinamica:true, richiesta:pair.richiesta}), ...(pair.l1_dinamica && {l1_dinamica:true, richiesta:pair.richiesta}) },
+                    fermate_pixel_popbus: { salita, discesa, ...(pair.l2_dinamica && {l2_dinamica:true, richiesta:pair.richiesta}), ...(pair.l1_dinamica && {l1_dinamica:true, richiesta:pair.richiesta}), ...(pair.evento_dinamico && {evento_dinamico:true, richiesta:pair.richiesta}) },
                     fermate_catalogo_prenotabili: true,
                     ...(pair.livello && { livello_popbus:pair.livello, fermate_selezionabili:null,
-                        pixel_fermate_disponibili:!pair.l1_dinamica && !pair.l2_dinamica && Boolean(salita.fermata_id && discesa.fermata_id),pixel_stato:(salita.riferimento_nodo || discesa.riferimento_nodo)?'zone_indicative':'punti_proposti' }),
+                        pixel_fermate_disponibili:!pair.evento_dinamico && !pair.l1_dinamica && !pair.l2_dinamica && Boolean(salita.fermata_id && discesa.fermata_id),pixel_stato:(salita.riferimento_nodo || discesa.riferimento_nodo)?'zone_indicative':'punti_proposti' }),
                     l1_selezione: strictL1 && !pair.livello, stato_territoriale: pair.stato_territoriale,
                     ...(richiesta.evento_id && { evento_id: richiesta.evento_id, evento_tratta: versoEvento }),
                     tratta_catalogo_km: pair.distanza_tratta_km,

@@ -1,6 +1,7 @@
 import { rileggiDomanda, rileggiLivello, livelliAttivi } from '../search/popbus-livelli.js';
 import { rileggiL2Dinamico } from '../search/popbus-l2-dynamic.service.js';
 import { rileggiL1Domanda } from '../search/popbus-l1-demand.service.js';
+import { rileggiEventoDomanda } from '../search/popbus-event-demand.service.js';
 // Turentu POPBUS + PIXEL — validazione server-side condivisa (Stripe / wallet).
 // Usare ESCLUSIVAMENTE il client pg della transazione corrente (BEGIN ... COMMIT/ROLLBACK).
 // I nodi territoriali e l'eventuale punto di raccolta provengono dal preventivo server.
@@ -67,14 +68,15 @@ export async function validatePixelStops(client, slot, quotation = null) {
     quotation.fermate_pixel_popbus?.discesa?.l2_dinamica===true;
   const domandaL1=quotation.livello_popbus==='L1' && quotation.evento_id==null &&
     quotation.fermate_pixel_popbus?.salita?.l1_dinamica===true && quotation.fermate_pixel_popbus?.discesa?.l1_dinamica===true;
-  if (!origin || !destination || (!domandaL1 && !domandaL2 && (origin.attivo !== true || destination.attivo !== true))) {
+  const domandaEvento=quotation.evento_id!=null && quotation.fermate_pixel_popbus?.salita?.evento_dinamico===true && quotation.fermate_pixel_popbus?.discesa?.evento_dinamico===true;
+  if (!origin || !destination || (!domandaEvento && !domandaL1 && !domandaL2 && (origin.attivo !== true || destination.attivo !== true))) {
     throw pixelError('PIXEL: nodi territoriali non esistenti o inattivi', 409);
   }
   if (quotation.livello_popbus) {
     const livello=quotation.livello_popbus;
     const pair=quotation.fermate_pixel_popbus;
     const readPair=pair?.salita?.riferimento_nodo===true ? rileggiDomanda : rileggiLivello;
-    const fresh=domandaL1 ? await rileggiL1Domanda(client,quotation) : domandaL2 ? await rileggiL2Dinamico(client,quotation) :
+    const fresh=domandaEvento ? await rileggiEventoDomanda(client,quotation) : domandaL1 ? await rileggiL1Domanda(client,quotation) : domandaL2 ? await rileggiL2Dinamico(client,quotation) :
       await readPair(client,livello,originNode,destNode,quotation.evento_id??null,quotation.evento_tratta);
     if (!livelliAttivi() || !fresh || !['salita','discesa'].every(k=>
         ['nome','lat','lon','fermata_id','verificata','nodo_territoriale_id','riferimento_nodo'].every(f=>fresh[k][f]===pair?.[k]?.[f]))) {

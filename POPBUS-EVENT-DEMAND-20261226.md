@@ -1,0 +1,6 @@
+# PopBus eventi - raccolta domanda (26/12/2026)
+
+- Flag dedicata `POPBUS_EVENT_DYNAMIC_DEMAND=1` (default OFF), richiede `POPBUS_LIVELLI_V3=1`, `POPBUS_PUNTI_PROVVISORI=1`, `POPBUS_PUGLIA_DOMANDA=1` e nessuna whitelist L1 manuale.
+- Dopo le coppie già esistenti, raccoglie domanda L1/L2/L3 per un evento approvato, futuro e geolocalizzato, con nodo evento attivo e coordinate coerenti. Il nodo ordinario ISTAT può essere inattivo come riferimento; nessuna fermata inventata. Anticipo 6 ore, arrivo prima dell'inizio, ritorno non prima della fine +30 minuti. Senza orario fine non si inventa il ritorno.
+- Preventivo server rivalidato al checkout; entrambe le fermate NULL, stato provvisorio. Solo carta con esplicito consenso e preautorizzazione manuale; niente nuova apertura Wallet. Scadenza annulla la riserva. Formazione bloccata dai guard esistenti fino a fermate attive e verificate coerenti.
+- 7 test evento più 48 regressione (55/55), incluso handler checkout reale con Stripe simulato e guard PostGIS. Verifica in sola lettura sul catalogo reale: Melpignano -> Otranto, evento 1293, 23,125 km, nodo ordinario inattivo 326, nodo evento 1385, entrambe fermate NULL, quote L1 provvisorie. Nessun aggiornamento catalogo o transazione reale. Nessuna migrazione/OTA richiesta.

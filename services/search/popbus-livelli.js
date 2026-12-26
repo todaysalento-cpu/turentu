@@ -1,4 +1,5 @@
 import { nodiDomanda } from './popbus-nodi-domanda.js';
+import { cercaL1Domanda, l1DemandEnabled } from './popbus-l1-demand.service.js';
 import { cercaL2Dinamico, l2DynamicEnabled, l2SearchRadius, L2_COLLECTION_ACCESS_MS } from './popbus-l2-dynamic.service.js';
 import { classePercorrenza, QUALITA_PERCORRENZA } from '../popbus/v2/model.js';
 import { getDurataDistanza } from '../../utils/maps.util.js';
@@ -24,6 +25,7 @@ export async function cercaLivelli({pool,origine,destinazione,distanzaKm,durataM
   if (!(Date.parse(partenza)>Date.now()+6*3600000)) return [];
   if (!livelliAttivi() || !livello || !['andata','ritorno'].includes(verso)) return [];
   const dynamic = livello==='L2' && eventoId==null && l2DynamicEnabled();
+  const l1Demand = livello==='L1' && eventoId==null && l1DemandEnabled();
   const radius = dynamic ? l2SearchRadius(distanzaKm) : 1500;
   if (dynamic) {
     const source=route, cache=new Map();
@@ -44,7 +46,7 @@ export async function cercaLivelli({pool,origine,destinazione,distanzaKm,durataM
       a.origine,b.destinazione LIMIT 8`,
     [livello,verso==='ritorno'?eventoId:null,verso==='andata'?eventoId:null,
      origine.lon,origine.lat,destinazione.lon,destinazione.lat,radius,dynamic]);
-  if (!dynamic && !rows.length && !process.env.POPBUS_L1_PAIRS?.trim() &&
+  if (!dynamic && !l1Demand && !rows.length && !process.env.POPBUS_L1_PAIRS?.trim() &&
       [origine.lon,origine.lat,destinazione.lon,destinazione.lat].every(Number.isFinite)) {
     rows.push(...await nodiDomanda(pool,livello,eventoId,verso,
       [origine.lon,origine.lat,destinazione.lon,destinazione.lat]));
@@ -74,6 +76,7 @@ export async function cercaLivelli({pool,origine,destinazione,distanzaKm,durataM
       a.accesso_salita_minuti+a.accesso_discesa_minuti-b.accesso_salita_minuti-b.accesso_discesa_minuti ||
       confirmed(b)-confirmed(a) || a.durata_totale_minuti-b.durata_totale_minuti).slice(0,1);
   }
+  if(l1Demand && !pairs.length) return cercaL1Domanda({pool,origine,destinazione,distanzaKm,durataMs,partenza,eventoId});
   return pairs;
 }
 

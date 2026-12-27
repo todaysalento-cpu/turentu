@@ -1,5 +1,10 @@
 const fmt=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Rome',hourCycle:'h23',weekday:'short',hour:'2-digit',minute:'2-digit'})
-const minute=t=>/^([01]\d|2[0-3]):[0-5]\d/.test(t)?Number(t.slice(0,2))*60+Number(t.slice(3,5)):NaN
+function minute(value){
+ if(typeof value!=='string')return NaN
+ // Recurring wall-clock time, ignoring the date the schedule was entered.
+ const match=/^(?:\d{4}-\d{2}-\d{2}[ T])?([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-]\d{2}(?::?\d{2})?)?$/.exec(value.trim())
+ return match?Number(match[1])*60+Number(match[2]):NaN
+}
 export function turno(row,start,end){
  const a=minute(row.start),b=minute(row.fine)
  if(!Number.isFinite(a+b)||row.disponibile===false||!(end>start)||end-start>86400000)return false

@@ -1,4 +1,5 @@
 import { nodiDomanda } from './popbus-nodi-domanda.js';
+import { cercaL3Domanda, l3DemandEnabled } from './popbus-l3-demand.service.js';
 import { cercaL1Domanda, l1DemandEnabled } from './popbus-l1-demand.service.js';
 import { cercaEventoDomanda, eventoDemandEnabled } from './popbus-event-demand.service.js';
 import { cercaL2Dinamico, l2DynamicEnabled, l2SearchRadius, L2_COLLECTION_ACCESS_MS } from './popbus-l2-dynamic.service.js';
@@ -28,6 +29,7 @@ export async function cercaLivelli({pool,origine,destinazione,distanzaKm,durataM
   if(eventoId!=null && verso==='ritorno' && ritornoConfermato && eventoDemandEnabled()) return cercaEventoDomanda({pool,origine,destinazione,distanzaKm,durataMs,partenza,eventoId,verso,ritornoConfermato});
   const dynamic = livello==='L2' && eventoId==null && l2DynamicEnabled();
   const l1Demand = livello==='L1' && eventoId==null && l1DemandEnabled();
+  const l3Demand = livello==='L3' && eventoId==null && l3DemandEnabled();
   const radius = dynamic ? l2SearchRadius(distanzaKm) : 1500;
   if (dynamic) {
     const source=route, cache=new Map();
@@ -48,7 +50,7 @@ export async function cercaLivelli({pool,origine,destinazione,distanzaKm,durataM
       a.origine,b.destinazione LIMIT 8`,
     [livello,verso==='ritorno'?eventoId:null,verso==='andata'?eventoId:null,
      origine.lon,origine.lat,destinazione.lon,destinazione.lat,radius,dynamic]);
-  if (!dynamic && !l1Demand && !rows.length && !process.env.POPBUS_L1_PAIRS?.trim() &&
+  if (!dynamic && !l1Demand && !l3Demand && !rows.length && !process.env.POPBUS_L1_PAIRS?.trim() &&
       [origine.lon,origine.lat,destinazione.lon,destinazione.lat].every(Number.isFinite)) {
     rows.push(...await nodiDomanda(pool,livello,eventoId,verso,
       [origine.lon,origine.lat,destinazione.lon,destinazione.lat]));
@@ -79,6 +81,7 @@ export async function cercaLivelli({pool,origine,destinazione,distanzaKm,durataM
       confirmed(b)-confirmed(a) || a.durata_totale_minuti-b.durata_totale_minuti).slice(0,1);
   }
   if(l1Demand && !pairs.length) return cercaL1Domanda({pool,origine,destinazione,distanzaKm,durataMs,partenza,eventoId});
+  if(l3Demand && !pairs.length) return cercaL3Domanda({pool,origine,destinazione,distanzaKm,durataMs,partenza,eventoId});
   if(eventoId!=null && eventoDemandEnabled() && !pairs.length) return cercaEventoDomanda({pool,origine,destinazione,distanzaKm,durataMs,partenza,eventoId,verso,ritornoConfermato});
   return pairs;
 }

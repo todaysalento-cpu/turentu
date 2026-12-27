@@ -1,3 +1,4 @@
+import {verificaDomanda} from './domanda.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -234,7 +235,7 @@ test('checkout reale simulato: preautorizzazione manuale e blocchi DB con e senz
   const noop=()=>{};
   const router={get:(path,...f)=>handler[String(path)]=f.at(-1),post:(path,...f)=>handler[String(path)]=f.at(-1)};
   let mockWalletReady=false,mockCeiling;
-  const mocks={popbusWalletReady:()=>mockWalletReady,isL2WalletQuote,claimPopbusWalletAttemptTx,completePopbusWalletAttemptTx,inspectPopbusWalletAttempt,closePopbusWalletAttemptTx,popbusHoldReference,getWalletBalance,lockWalletUser,validateBookingIdempotencyKey,express:{Router:()=>router},Stripe:class{paymentIntents=stripe.paymentIntents},
+  const mocks={verificaDomanda,popbusWalletReady:()=>mockWalletReady,isL2WalletQuote,claimPopbusWalletAttemptTx,completePopbusWalletAttemptTx,inspectPopbusWalletAttempt,closePopbusWalletAttemptTx,popbusHoldReference,getWalletBalance,lockWalletUser,validateBookingIdempotencyKey,express:{Router:()=>router},Stripe:class{paymentIntents=stripe.paymentIntents},
     pool,uuidv4:randomUUID,cercaSlotUltra:search,catalogoBookingEnabled:()=>true,isCatalogoSlot:()=>true,
     isPopbusSlot:slot=>slot?.tipo==='pop-bus'||String(slot?.id).startsWith('virtual_pop_'),
     validatePixelStops,resolveConfirmationDeadline,authMiddleware:noop,requireLaunch:()=>noop,

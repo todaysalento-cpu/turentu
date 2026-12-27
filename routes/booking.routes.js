@@ -1,3 +1,4 @@
+import { verificaDomanda } from '../services/search/domanda.mjs';
 import {operationalMode,liveCheckoutEnabled,liveScopes} from '../services/payments/wallet-extended-mode.service.js';
 import {walletExtendedTestEnabled,prepareExtendedWallet,extendedWalletStatus} from '../services/payments/wallet-checkout-extended.service.js';
 
@@ -562,7 +563,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
     }
 
     await lockCommercialAccountTx(client,req.user.id);
-    const approvedCommercialIds = await assertCommercialBooking(client, [quotation]);
+    const approvedCommercialIds = await verificaDomanda(client, [quotation], assertCommercialBooking);
     if (quotation.is_pool === true) slot.veicoli_pool_ids = approvedCommercialIds[0];
     const pixelValidated = isPopbusSlot(slot) ? await validatePixelStops(client, slot, quotation) : null;
     // Fase 3: gli ID ricevuti dal client sono SOLO una richiesta di selezione.
@@ -1517,7 +1518,7 @@ router.post('/wallet/extended/prepare',authMiddleware,async(req,res)=>{
       return output;
     },
     validateInTx:async(client,{type,quotes})=>{
-      const approved=await assertCommercialBooking(client,quotes.map(x=>x.quote));
+      const approved=await verificaDomanda(client, quotes.map(x=>x.quote), assertCommercialBooking);
       const data=[];
       for(let i=0;i<quotes.length;i++){
         const x=quotes[i],q=x.quote;
@@ -1596,7 +1597,7 @@ router.post('/ar/popbus/payment-intents', authMiddleware, requireLaunch('STRIPE_
     client = await pool.connect();
     await client.query('BEGIN');
     await lockCommercialAccountTx(client,req.user.id);
-    const approvedPools = await assertCommercialBooking(client, legs.map(x => x.quote));
+    const approvedPools = await verificaDomanda(client, legs.map(x => x.quote), assertCommercialBooking);
     legs.forEach((x,i) => { x.quote = {...x.quote, veicoli_pool_ids: approvedPools[i]}; });
     const staged = [];
     for (const { leg, quote, when, count, deadline, cents } of legs) {

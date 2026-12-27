@@ -1,3 +1,4 @@
+import { raccoltaVirtuale, separaDomanda } from './domanda.mjs';
 import { eventoDemandEnabled, ritornoEventoConfermatoValido } from './popbus-event-demand.service.js';
 import { cercaLivelli, livelliAttivi } from './popbus-livelli.js';
 import { cercaL1, l1Enabled } from './popbus-l1.js';
@@ -333,7 +334,7 @@ async function getOccupazioneSegmenti(
 export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale = false, prenotazioneCatalogo = false } = {}) {
     await loadCachesUltra();
     const commercialIds = await getCommercialVehicleIds(pool);
-    if (commercialIds.size === 0) return [];
+    // A virtual request can exist before a vehicle is assigned.
 
     let lat = Number(richiesta.coord?.lat ?? richiesta.lat);
     let lon = Number(
@@ -461,6 +462,11 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
     }
     const distanzaKm = info.distanzaKm;
     const distanzaMetri = distanzaKm * 1000;
+    let domanda = [];
+    try {
+        domanda = await raccoltaVirtuale(pool,getDurataDistanza,{lat,lon},{lat:destLat,lon:destLon},orarioAndataUtente,info.durataMs,postiRichiesti);
+    } catch (e) { console.warn('[PopBus] Raccolta indisponibile', e.code || e.name); }
+    if (!commercialIds.size && !domanda.length) return [];
 
     // -------------------------------------------------
     // 1. CORSE CONDIVISE DA CACHE
@@ -960,6 +966,9 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
             ([id, disp]) => commercialIds.has(Number(id)) && disp.disponibile === true
         );
 
+        for (const pair of domanda) {
+            if (!commercialIds.has(pair[0])) veicoliDisponibiliEntries.push(pair);
+        }
         const veicoliDisponibiliIds =
             veicoliDisponibiliEntries.map(
                 ([id, _]) => id
@@ -1384,7 +1393,7 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
         `ÐY"Ý [SEARCH ENGINE] Totale risultati finali generati: ${risultatiFinali.length}`
     );
 
-    return await formatResults({
+    return separaDomanda(await formatResults({
         ...richiesta,
         coord: { lat, lon },
         coordDest: {
@@ -1398,5 +1407,5 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
         return_datetime:
             orarioRitornoUtente ||
             orarioEventoRitorno
-    }, risultatiFinali);
+    }, risultatiFinali), domanda);
 }

@@ -1,3 +1,4 @@
+import {verificaDomanda} from '../services/search/domanda.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -11,7 +12,7 @@ function fixture(){
  let group;
  const cliente={query:async(q,p)=>{sql.push([q,p]);if(q.includes('INSERT INTO public.ar_gruppi')&&q.includes("'preparazione'")){group={id:p[0],cliente_id:p[1],stato:'preparazione',expires_at:p[2]};return {rows:[],rowCount:1};}if(q.includes('SELECT * FROM public.ar_gruppi')&&group)return {rows:[group],rowCount:1};if(q.includes('UPDATE public.ar_gruppi SET stato')&&group){group={...group,stato:p[1]};return {rows:[group],rowCount:1};}if(q.includes('INSERT INTO pending'))return {rows:[{id:sql.length}],rowCount:1};return {rows:[],rowCount:0,command:q};},release(){}};
  const noop=()=>{};
- const mocks={express:{Router:()=>r},Stripe:class {paymentIntents={create:async p=>{intents.push(p);return {id:'pi_test_'+intents.length,client_secret:'fake_'+intents.length}},cancel:async()=>{}}},process:{env},uuidv4:randomUUID,
+ const mocks={verificaDomanda,express:{Router:()=>r},Stripe:class {paymentIntents={create:async p=>{intents.push(p);return {id:'pi_test_'+intents.length,client_secret:'fake_'+intents.length}},cancel:async()=>{}}},process:{env},uuidv4:randomUUID,
    launchEnabled:n=>env[n]==='true',requireLaunch:()=>noop,authMiddleware:noop,catalogoBookingEnabled:()=>true,isCatalogoSlot:id=>id.startsWith('virtual_pop_catalogo_'),
    pool:{connect:async()=>cliente},resolveConfirmationDeadline,lockCommercialAccountTx:noop,assertCommercialBooking:async(_,q)=>q.map(()=>[1]),isPopbusSlot:q=>String(q?.id).startsWith('virtual_pop_'),
    cercaSlotUltra:async(input,opts)=>{calls.push(opts);if(opts===undefined)return [{id:input.coord.lat<40?'priv_1':'priv_2',tipo:'privata',prezzo:25,prezzo_prima_condivisa:18,baseCondivisaRiempimento:18,percentualeCondivisaRiempimento:50,veicolo_id:input.coord.lat<40?1:2,distanzaKm:50,durata_minuti:60}];if(opts?.prenotazioneCatalogo!==true)return [];if(input.evento_id && input.evento_tratta==='ritorno' && input.ritorno_evento_confermato!==input.start_datetime)return [];const id=input.coord.lat<40?'virtual_pop_catalogo_1234567890abcdef_standard':'virtual_pop_catalogo_abcdef1234567890_standard';return [{id,prezzo:12,prezzo_massimo_popbus:15,classe:'STANDARD',is_pool:true,veicoli_pool_ids:[1],origine:input.coord,destinazione:input.coordDest}];},

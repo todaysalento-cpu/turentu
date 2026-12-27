@@ -21,10 +21,11 @@ const sql=`SELECT a.livello,a.origine,b.destinazione,
  WHERE a.ruolo='origine' AND b.ruolo='destinazione' AND a.livello=$1
  AND a.evento_id IS NOT DISTINCT FROM $2::bigint AND b.evento_id IS NOT DISTINCT FROM $3::bigint`;
 
-export async function cercaLivelli({pool,origine,destinazione,distanzaKm,durataMs,partenza,eventoId=null,verso='andata',route=getDurataDistanza}) {
+export async function cercaLivelli({pool,origine,destinazione,distanzaKm,durataMs,partenza,eventoId=null,verso='andata',ritornoConfermato,route=getDurataDistanza}) {
   const livello=livelloPerKm(distanzaKm);
   if (!(Date.parse(partenza)>Date.now()+6*3600000)) return [];
   if (!livelliAttivi() || !livello || !['andata','ritorno'].includes(verso)) return [];
+  if(eventoId!=null && verso==='ritorno' && ritornoConfermato && eventoDemandEnabled()) return cercaEventoDomanda({pool,origine,destinazione,distanzaKm,durataMs,partenza,eventoId,verso,ritornoConfermato});
   const dynamic = livello==='L2' && eventoId==null && l2DynamicEnabled();
   const l1Demand = livello==='L1' && eventoId==null && l1DemandEnabled();
   const radius = dynamic ? l2SearchRadius(distanzaKm) : 1500;
@@ -78,7 +79,7 @@ export async function cercaLivelli({pool,origine,destinazione,distanzaKm,durataM
       confirmed(b)-confirmed(a) || a.durata_totale_minuti-b.durata_totale_minuti).slice(0,1);
   }
   if(l1Demand && !pairs.length) return cercaL1Domanda({pool,origine,destinazione,distanzaKm,durataMs,partenza,eventoId});
-  if(eventoId!=null && eventoDemandEnabled() && !pairs.length) return cercaEventoDomanda({pool,origine,destinazione,distanzaKm,durataMs,partenza,eventoId,verso});
+  if(eventoId!=null && eventoDemandEnabled() && !pairs.length) return cercaEventoDomanda({pool,origine,destinazione,distanzaKm,durataMs,partenza,eventoId,verso,ritornoConfermato});
   return pairs;
 }
 

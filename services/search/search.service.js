@@ -1,3 +1,4 @@
+import { eventoDemandEnabled, ritornoEventoConfermatoValido } from './popbus-event-demand.service.js';
 import { cercaLivelli, livelliAttivi } from './popbus-livelli.js';
 import { cercaL1, l1Enabled } from './popbus-l1.js';
 import * as turf from '@turf/turf';
@@ -375,6 +376,7 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
     const versoEvento = richiesta.evento_tratta ?? 'andata';
     let orarioEventoAndata = null;
     let orarioEventoRitorno = null;
+    let ritornoConfermato = null;
 
     if (richiesta.evento_id) {
         const { rows: eventoRows } = await pool.query(`
@@ -415,12 +417,14 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
 
             orarioEventoAndata = new Date(ev.data_inizio);
 
-            if (ev.data_fine) {
+            if (ev.data_fine && Date.parse(ev.data_fine)>+orarioEventoAndata) {
                 const fineEvento = new Date(ev.data_fine);
                 fineEvento.setMinutes(
                     fineEvento.getMinutes() + 30
                 );
                 orarioEventoRitorno = fineEvento;
+            } else if (versoEvento==='ritorno' && eventoDemandEnabled() && ritornoEventoConfermatoValido(+orarioEventoAndata,+orarioAndataUtente,richiesta.ritorno_evento_confermato)) {
+                ritornoConfermato = orarioAndataUtente.toISOString();
             }
 
             console.log(
@@ -1078,15 +1082,15 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
                 const params = {
                     pool, origine: {lat, lon}, destinazione: {lat:destLat, lon:destLon},
                     distanzaKm: info.distanzaKm, durataMs: info.durataMs, partenza: orarioAndataUtente,
-                    eventoId: richiesta.evento_id ?? null, verso: versoEvento, puntiDaConfermare: richiesta.punti_da_confermare
+                    eventoId: richiesta.evento_id ?? null, verso: versoEvento, puntiDaConfermare: richiesta.punti_da_confermare, ritornoConfermato
                 };
-                coppieCatalogo = l1Enabled() ? await cercaL1(params) : [];
+                coppieCatalogo = l1Enabled() && !ritornoConfermato ? await cercaL1(params) : [];
                 if (!coppieCatalogo.length && usaLivelli) {
                     coppieCatalogo = await cercaLivelli(params);
                 }
                 if (richiesta.evento_id) {
                     coppieCatalogo = coppieCatalogo.filter(pair => versoEvento === 'ritorno'
-                        ? orarioEventoRitorno && orarioAndataUtente >= orarioEventoRitorno
+                        ? (orarioEventoRitorno && orarioAndataUtente >= orarioEventoRitorno) || (ritornoConfermato && pair.evento_dinamico===true && pair.richiesta?.ritorno_evento_confermato===ritornoConfermato)
                         : +orarioAndataUtente + (pair.durata_totale_minuti ?? pair.durata_tratta_minuti) * 60000 <= +orarioEventoAndata);
                 }
             } catch (error) {

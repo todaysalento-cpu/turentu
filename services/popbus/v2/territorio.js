@@ -23,8 +23,8 @@ export async function sameStops(client, r) {
     const node = direction==='ritorno' ? r.origine_nodo_territoriale_id : r.destinazione_nodo_territoriale_id;
     const match = await client.query(`SELECT 1 FROM public.eventi e JOIN public.nodi_territoriali n ON n.evento_id=e.id
       WHERE e.id=$1 AND n.id=$2 AND e.stato='approvato' AND
-      (CASE WHEN $3='ritorno' THEN e.data_fine + interval '30 minutes' <= $4 ELSE e.data_inizio > $4 END)
-      FOR SHARE OF n,e`,[event,node,direction,r.start_datetime]);
+      (CASE WHEN $3='ritorno' THEN CASE WHEN e.data_fine>e.data_inizio THEN e.data_fine + interval '30 minutes' <= $4 ELSE $5::boolean AND e.data_inizio=$6::timestamptz AND $4::timestamptz>=e.data_inizio+interval '30 minutes' AND $4::timestamptz<=e.data_inizio+interval '24 hours' END ELSE e.data_inizio > $4 END)
+      FOR SHARE OF n,e`,[event,node,direction,r.start_datetime, snapshot.evento_dinamico===true && String(snapshot.richiesta?.evento_id)===String(event) && snapshot.richiesta?.evento_tratta==='ritorno' && typeof snapshot.richiesta?.ritorno_evento_confermato==='string' && Date.parse(snapshot.richiesta.ritorno_evento_confermato)===Date.parse(r.start_datetime) && Date.parse(snapshot.richiesta.partenza)===Date.parse(r.start_datetime), Number.isFinite(Date.parse(snapshot.richiesta?.inizio_evento))?snapshot.richiesta.inizio_evento:null]);
     if (!match.rows.length) return false;
   }
   if (snapshot.livello) {

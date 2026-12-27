@@ -476,7 +476,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
       return res.status(400).json({error:'Evento o verso non valido'});
     }
     const fresh=await cercaSlotUltra({coord:o,coordDest:d,posti_richiesti:count,start_datetime:when,
-      evento_id:eventoId, evento_tratta:verso, livelli_v3:req.body.livelli_v3===true, punti_da_confermare:req.body.punti_da_confermare === true}, {
+      evento_id:eventoId, evento_tratta:verso, ritorno_evento_confermato:req.body.ritorno_evento_confermato, livelli_v3:req.body.livelli_v3===true, punti_da_confermare:req.body.punti_da_confermare === true}, {
       prenotazioneCatalogo: catalogoBookingEnabled() && isCatalogoSlot(selected.id)
     });
     // La stessa corsa può avere più tratte: l'ID corsa da solo non basta.
@@ -1580,7 +1580,7 @@ router.post('/ar/popbus/payment-intents', authMiddleware, requireLaunch('STRIPE_
       const results = await cercaSlotUltra({
         coord: { lat: o.lat, lon: o.lon }, coordDest: { lat: d.lat, lon: d.lon },
         start_datetime: when, posti_richiesti: count,
-        evento_id: req.body?.evento_id ?? slot.evento_id, evento_tratta: leg.ar_tratta, livelli_v3:leg.livelli_v3===true, punti_da_confermare: leg.punti_da_confermare === true
+        evento_id: req.body?.evento_id ?? slot.evento_id, evento_tratta: leg.ar_tratta, ritorno_evento_confermato:leg.ritorno_evento_confermato, livelli_v3:leg.livelli_v3===true, punti_da_confermare: leg.punti_da_confermare === true
       }, { prenotazioneCatalogo: catalogoBookingEnabled() && isCatalogoSlot(slot.id) });
       const quote = results.find(item => item.id === slot.id && isPopbusSlot(item));
       const cents = Math.round(Number(quote?.prezzo) * 100);

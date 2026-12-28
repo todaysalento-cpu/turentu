@@ -302,6 +302,91 @@ async function getDettaglioPool(veicoli_ids) {
     }
 }
 
+// Search-only, server-owned selection. Never accept a client vehicle override.
+const POOL_SELECTION = Symbol('pool_selection');
+const CLASS_ORDER = ['SAVER','STANDARD','EXPRESS'];
+const DEFAULT_TARGET_CAPS=Object.freeze({SAVER:21,STANDARD:8,EXPRESS:4});
+let lastInvalidCaps=null;
+export function getPopbusTargetCaps(env=process.env){
+    const values=Object.fromEntries(CLASS_ORDER.map(c=>[c,env['POPBUS_'+c+'_MAX_TARGET']==null||env['POPBUS_'+c+'_MAX_TARGET']===''?DEFAULT_TARGET_CAPS[c]:Number(env['POPBUS_'+c+'_MAX_TARGET'])]));
+    if(Object.values(values).every(v=>Number.isSafeInteger(v)&&v>=1&&v<=1000)&&values.SAVER>values.STANDARD&&values.STANDARD>values.EXPRESS){
+        return values;
+    }
+    const key=JSON.stringify(values);
+    if(lastInvalidCaps!==key){console.warn('[POPBUS] INVALID_TARGET_CAPS_USING_DEFAULTS');lastInvalidCaps=key;}
+    return {...DEFAULT_TARGET_CAPS};
+}
+function configForClass(classe){
+    const base=CLASSI_CONFIG[classe]??CLASSI_CONFIG.STANDARD;
+    const c=classe==='SAVER'||classe==='EXPRESS'?classe:'STANDARD';
+    return {...base,maxTarget:getPopbusTargetCaps()[c]};
+}
+const physicalThresholds = corsa => corsa?.missioni_pool !== undefined && corsa?.evento_id == null && !corsa?.direttrice_id;
+const displayFare = v => Math.max(1, Math.ceil(v.lordo));
+const candidateOrder = (a,b) => displayFare(a)-displayFare(b) || a.target-b.target || a.lordo-b.lordo || a.costo-b.costo || a.id-b.id;
+const eligibleClass = (pool, config) => pool.filter(v=>v.euro_km>0 && v.indice>=config.minIndice && v.indice<=config.maxIndice);
+
+function poolCandidates(poolFiltrato,config,corsa,postiUtente,kmUtente,avvicinamento,riposizionamento){
+    const byVehicle=corsa?.missioni_pool;
+    const perVehicle=byVehicle!==undefined;
+    return poolFiltrato.filter(v=>v.posti>=postiUtente).flatMap(v=>{
+        const m=perVehicle?byVehicle?.[v.id]:{km_avvicinamento:avvicinamento,km_riposizionamento:riposizionamento};
+        if(!m||!Number.isFinite(m.km_avvicinamento)||m.km_avvicinamento<0||
+           !Number.isFinite(m.km_riposizionamento)||m.km_riposizionamento<0)return [];
+        const km=kmUtente+m.km_avvicinamento+m.km_riposizionamento;
+        const costo=v.euro_km*km;
+        if(!(km>0)||!Number.isFinite(km)||!(costo>0)||!Number.isFinite(costo))return [];
+        // For each new normal ride quote, use the actual single-leg seat
+        // supply. Event/legacy A/R policy remains untouched.
+        const postiMissione=physicalThresholds(corsa)?v.posti:v.posti*2;
+        const cap=physicalThresholds(corsa)?config.maxTarget:v.posti;
+        const target=Math.min(v.posti,cap,Math.max(1,Math.round(postiMissione*config.soglia)));
+        const unitario=perVehicle?Math.max(PREZZO_MINIMO,arrotondaEuroSuperiore(costo/target)):costo/target;
+        const lordo=arrotondaEuroSuperiore(unitario*postiUtente/(1-COMMISSIONE_TURENTU));
+        return [{...v,km,costo,target,unitario,lordo,postiMissione}];
+    });
+}
+
+// Pick a genuine ladder instead of three independently duplicated results.
+// Sorted candidate lists minimise passenger fares for the best feasible
+// three-class combination; if impossible return the largest real subset.
+export function selezionaClassiPopbus(candidati){
+    const lists=CLASS_ORDER.map(c=>[...(candidati[c]??[])].sort(candidateOrder));
+    const [saver,standard,express]=lists;
+    const compat=(a,b)=>a.target>b.target && displayFare(a)<=displayFare(b);
+    const expressForStandard=new Map(standard.map(s=>[s,express.find(e=>compat(s,e))]));
+    for(const a of saver)for(const b of standard){
+        if(compat(a,b)&&expressForStandard.get(b))return {SAVER:a,STANDARD:b,EXPRESS:expressForStandard.get(b)};
+    }
+    const pairs=[];
+    for(const [i,j] of [[0,1],[0,2],[1,2]]){
+        for(const a of lists[i]){
+            const b=lists[j].find(x=>compat(a,x));
+            if(b){pairs.push({i,j,a,b});break;}
+        }
+    }
+    if(pairs.length){
+        pairs.sort((x,y)=>candidateOrder(x.a,y.a)||candidateOrder(x.b,y.b)||x.i-y.i||x.j-y.j);
+        const {i,j,a,b}=pairs[0];return {[CLASS_ORDER[i]]:a,[CLASS_ORDER[j]]:b};
+    }
+    const best=lists.flatMap((l,i)=>l.length?[{i,v:l[0]}]:[]).sort((a,b)=>candidateOrder(a.v,b.v)||a.i-b.i)[0];
+    return best?{[CLASS_ORDER[best.i]]:best.v}:{};
+}
+
+export async function calcolaPrezziClassiPopbus(corsa,postiRichiesti,kmUtente,kmAvvicinamento=0,kmRiposizionamento=0){
+    const posti=Number(postiRichiesti||1),km=Number(kmUtente);
+    if(!Number.isSafeInteger(posti)||posti<1||!Number.isFinite(km)||km<=0)return {};
+    const quote=(slot,classe)=>calcolaPrezzo(slot,posti,'pop-bus',km,km,0,classe,kmAvvicinamento,kmRiposizionamento);
+    if(!physicalThresholds(corsa))return Object.fromEntries(await Promise.all(CLASS_ORDER.map(async c=>[c,await quote(corsa,c)])));
+    const poolData=await getDettaglioPool(corsa.veicoli_pool_ids);
+    const candidati=Object.fromEntries(CLASS_ORDER.map(c=>{
+        const config=configForClass(c);
+        return [c,poolCandidates(eligibleClass(poolData,config),config,corsa,posti,km,0,0)];
+    }));
+    const selected=selezionaClassiPopbus(candidati);
+    return Object.fromEntries(await Promise.all(Object.entries(selected).map(async ([c,v])=>[c,await quote({...corsa,[POOL_SELECTION]:{poolData,veicoloId:v.id}},c)])));
+}
+
 /**
  * Calcola il prezzo di una corsa.
  *
@@ -569,10 +654,8 @@ export async function calcolaPrezzo(
                     poolIds
                 );
 
-                const poolData =
-                    await getDettaglioPool(
-                        poolIds
-                    );
+                const selected = corsa?.[POOL_SELECTION];
+                const poolData = selected?.poolData ?? await getDettaglioPool(poolIds);
 
                 if (poolData.length === 0) {
                     console.warn(
@@ -583,41 +666,14 @@ export async function calcolaPrezzo(
                     break;
                 }
 
-                const config =
-                    CLASSI_CONFIG[classeEfficace] ||
-                    CLASSI_CONFIG.STANDARD;
+                const config = configForClass(classeEfficace);
 
                 // L'indice filtra l'idoneità commerciale della classe.
                 // La capienza è invece fisica: mai moltiplicarla per due.
-                const poolFiltrato = poolData.filter(v =>
-                    v.euro_km > 0 &&
-                    v.indice >= config.minIndice &&
-                    v.indice <= config.maxIndice
-                );
-
+                const poolFiltrato = eligibleClass(poolData,config);
                 dettagli.veicoliIdonei = poolFiltrato.length;
-
-                // New search quotes carry independent, complete road missions.
-                // Legacy single-vehicle callers retain their explicit metrics.
-                const byVehicle = corsa?.missioni_pool;
-                const perVehicle = byVehicle !== undefined;
-                const poolCapiente = poolFiltrato.filter(v => v.posti >= postiUtente).flatMap(v => {
-                    const m = perVehicle ? byVehicle?.[v.id] : {
-                        km_avvicinamento: avvicinamento, km_riposizionamento: riposizionamento
-                    };
-                    if (!m || !Number.isFinite(m.km_avvicinamento) || m.km_avvicinamento < 0 ||
-                        !Number.isFinite(m.km_riposizionamento) || m.km_riposizionamento < 0) return [];
-                    const km = safeKmUtente + m.km_avvicinamento + m.km_riposizionamento;
-                    if (!(km > 0) || !Number.isFinite(km)) return [];
-                    const costo = v.euro_km * km;
-                    if (!(costo > 0) || !Number.isFinite(costo)) return [];
-                    const target = Math.min(v.posti, Math.max(1, Math.round(v.posti * 2 * config.soglia)));
-                    // Round the net amount per seat upwards, never below mission/target.
-                    // This guarantees coverage also when requests arrive separately.
-                    const unitario = perVehicle ? Math.max(PREZZO_MINIMO, arrotondaEuroSuperiore(costo / target)) : costo / target;
-                    const lordo = arrotondaEuroSuperiore(unitario * postiUtente / (1 - COMMISSIONE_TURENTU));
-                    return [{...v, km, costo, target, unitario, lordo}];
-                });
+                const perVehicle=corsa?.missioni_pool!==undefined;
+                const poolCapiente=poolCandidates(poolFiltrato,config,corsa,postiUtente,safeKmUtente,avvicinamento,riposizionamento);
                 if (perVehicle) dettagli.veicoliPoolValidi = poolCapiente.map(v => v.id);
                 dettagli.veicoliCapienti = poolCapiente.length;
                 dettagli.maggiorazioneMassimaPool = Math.max(0, ...poolCapiente.map(v => v.maggiorazione || 0));
@@ -636,11 +692,9 @@ export async function calcolaPrezzo(
                 // mission alone. At equal displayed price prefer the lower
                 // activation threshold, then the lower precise quote/cost.
                 // This is a reference for demand; it never assigns a vehicle.
-                const mezzo = [...poolCapiente].sort((a,b) => perVehicle
-                    ? Math.ceil(a.lordo) - Math.ceil(b.lordo) ||
-                        a.target - b.target || a.lordo - b.lordo || a.costo - b.costo || a.id - b.id
-                    : a.costo - b.costo || a.indice - b.indice || a.id - b.id
-                )[0];
+                const mezzo = selected ? poolCapiente.find(v=>v.id===selected.veicoloId)
+                    : [...poolCapiente].sort((a,b)=>perVehicle?candidateOrder(a,b):a.costo-b.costo||a.indice-b.indice||a.id-b.id)[0];
+                if(!mezzo)return null;
                 dettagli.criterioSelezione = perVehicle ? 'minor_prezzo_passeggero_con_copertura_missione' : 'minor_costo_missione_tra_veicoli_capienti';
                 dettagli.kmComplessiviOperativi = mezzo.km;
                 dettagli.avvisoCapienza =
@@ -652,8 +706,7 @@ export async function calcolaPrezzo(
                 // Modello commerciale A/R:
                 // posti del veicolo moltiplicati
                 // per due e soglia della classe.
-                const postiTotaliMissione =
-                    mezzo.posti * 2;
+                const postiTotaliMissione = mezzo.postiMissione;
 
                 const targetTeorico = Math.max(
                     1,
@@ -692,8 +745,8 @@ export async function calcolaPrezzo(
                 dettagli.tariffaKm =
                     mezzo.euro_km;
 
-                dettagli.sogliaPercentuale =
-                    config.soglia;
+                dettagli.sogliaPercentuale = config.soglia;
+                if(physicalThresholds(corsa))dettagli.sogliaMassimaClasse=config.maxTarget;
 
                 dettagli.indiceEfficienza =
                     mezzo.indice;

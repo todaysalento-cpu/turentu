@@ -1,6 +1,6 @@
 import { maggioraTotalePerRiempimento, piccoCondivisa } from '../../../utils/maggiorazione-riempimento.js';
 
-import { calcolaPrezzo, ripartisciCondivisaModelloA } from '../../../utils/pricing.util.js';
+import { calcolaPrezzo, calcolaPrezziClassiPopbus, ripartisciCondivisaModelloA } from '../../../utils/pricing.util.js';
 import {
     getLocalitaSafe,
     getDurataDistanza
@@ -407,37 +407,14 @@ export async function formatResults(
                     const kmPopbus = item.tratta_catalogo_km ?? raccolta?.tratta_km ?? distKmRichiesta;
                     const minutiPopbus = item.tratta_catalogo_minuti ?? raccolta?.tratta_minuti ?? durataMinutiRichiesta;
 
+                    const classPrices=await calcolaPrezziClassiPopbus({...item,veicoli_pool_ids:poolSicuro},
+                        postiUtenteRichiesti,kmPopbus,Number(item.km_avvicinamento??richiesta.km_avvicinamento??0),
+                        Number(item.km_riposizionamento??richiesta.km_riposizionamento??0));
                     const opzioniPopBusMappe =
                         await Promise.all(
                             CLASSI_POPBUS.map(
                                 async (classeCorrente) => {
-                                    const kmAvv = Number(
-                                        item.km_avvicinamento ??
-                                        richiesta.km_avvicinamento ??
-                                        0
-                                    );
-
-                                    const kmRip = Number(
-                                        item.km_riposizionamento ??
-                                        richiesta.km_riposizionamento ??
-                                        0
-                                    );
-
-                                    const p = await calcolaPrezzo(
-                                        {
-                                            ...item,
-                                            veicoli_pool_ids:
-                                                poolSicuro
-                                        },
-                                        postiUtenteRichiesti,
-                                        'pop-bus',
-                                        kmPopbus,
-                                        kmPopbus,
-                                        0,
-                                        classeCorrente,
-                                        kmAvv,
-                                        kmRip
-                                    );
+                                    const p=classPrices[classeCorrente];
 
                                     if (!p) {
                                         console.warn(
@@ -459,12 +436,16 @@ export async function formatResults(
                                             classeCorrente
                                         ] ?? null;
 
-                                    const formazione =
-                                        formattaFormazione(
-                                            formazioneGrezza,
-                                            postiUtenteRichiesti,
-                                            prezzoVal
-                                        );
+                                    let formazione = formattaFormazione(formazioneGrezza,postiUtenteRichiesti,prezzoVal);
+                                    // Never display a different vehicle's formation or exceed the
+                                    // coherent reference threshold. A mismatched preview cannot
+                                    // turn a capped advisory quote into a fake confirmed offer.
+                                    if (p.sogliaMassimaClasse != null && formazione.formazione_disponibile &&
+                                        (Number(formazione.veicolo_riferimento_id)!==Number(p.veicoloRiferimentoId) ||
+                                         !Number.isInteger(formazione.posti_mancanti_stimati) ||
+                                         formazione.posti_in_formazione+formazione.posti_mancanti_stimati!==p.targetPasseggeri)) {
+                                        formazione=formattaFormazione(null,postiUtenteRichiesti,prezzoVal);
+                                    }
 
                                     console.log(
                                         `📊 [FORMAT POPBUS] Classe=${classeCorrente}`,

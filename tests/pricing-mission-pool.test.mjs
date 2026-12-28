@@ -29,7 +29,7 @@ const route=async(a,b)=>{calls++;if(broken&&key(a)===key(dest)&&key(b)===key(bas
 const mockPath=(p,namedExports)=>mock.module(p,{namedExports});
 mockPath('../db/db.js',{pool:db});
 mockPath('../utils/maps.util.js',{getDurataDistanza:route,getLocalitaSafe:async()=> 'test'});
-const {calcolaPrezzo}=await import('../utils/pricing.util.js');
+const {calcolaPrezzo,calcolaPrezziClassiPopbus,selezionaClassiPopbus,getPopbusTargetCaps}=await import('../utils/pricing.util.js');
 const {createMissionRouting,vehicleMission,poolMissions}=await import('../services/search/mission-routing.js');
 const {formatResults}=await import('../services/search/formatter/search.formatter.js');
 const when=new Date('2027-01-06T10:00:00Z'),now=Date.parse('2026-12-28T10:00:00Z');
@@ -40,10 +40,10 @@ const price=(s,c,n=1)=>calcolaPrezzo(s,n,'pop-bus',104.809,104.809,0,c);
 test('Tiggiano Brindisi: costo, classe, commissione, soglia dello stesso mezzo',async()=>{
  const standard=await price(slot,'STANDARD'),express=await price(slot,'EXPRESS');
  for(const p of [standard,express]){assert.equal(p.veicoloRiferimentoId,429);assert.equal(p.costoMissione,160.14);assert.ok(Math.abs(p.kmComplessiviOperativi-228.77)<1e-8);}
- assert.equal(standard.targetPasseggeri,7);assert.equal(Math.ceil(standard.prezzo),27);
- assert.equal(express.targetPasseggeri,6);assert.equal(Math.ceil(express.prezzo),32);
- assert.ok(Math.ceil(standard.prezzo)*7*.85>=standard.costoMissione);
- assert.ok(Math.ceil(express.prezzo)*6*.85>=express.costoMissione);
+ assert.equal(standard.targetPasseggeri,4);assert.equal(Math.ceil(standard.prezzo),48);
+ assert.equal(express.targetPasseggeri,3);assert.equal(Math.ceil(express.prezzo),63);
+ assert.ok(Math.ceil(standard.prezzo)*4*.85>=standard.costoMissione);
+ assert.ok(Math.ceil(express.prezzo)*3*.85>=express.costoMissione);
 });
 test('Costo intera missione: mezzo con tariffa/km maggiore puo vincere',async()=>{
  const q=await price({veicoli_pool_ids:[429,432],missioni_pool:{429:mission(200,200),432:mission(1,1)}},'EXPRESS');
@@ -51,8 +51,8 @@ test('Costo intera missione: mezzo con tariffa/km maggiore puo vincere',async()=
 });
 test('Classe e capienza: esclude mezzo insufficiente, Saver usa esclusivamente mezzo idoneo',async()=>{
  const pool={veicoli_pool_ids:[429,432,407,430],missioni_pool:{429:mission(1,1),432:mission(2,2),407:mission(57.314,39.588),430:mission(0,0)}};
- const q=await price(pool,'STANDARD',6);assert.equal(q.veicoloRiferimentoId,407);assert.deepEqual(q.veicoliPoolValidi.sort((a,b)=>a-b),[407,429]);
- const s=await price(pool,'SAVER');assert.equal(s.veicoloRiferimentoId,407);assert.equal(s.targetPasseggeri,30);assert.equal(Math.ceil(s.prezzo),11);
+ const q=await price(pool,'STANDARD',6);assert.equal(q.veicoloRiferimentoId,429);assert.deepEqual(q.veicoliPoolValidi.sort((a,b)=>a-b),[407,429]);
+ const s=await price(pool,'SAVER');assert.equal(s.veicoloRiferimentoId,407);assert.equal(s.targetPasseggeri,21);assert.equal(Math.ceil(s.prezzo),15);
  assert.equal(await price(pool,'EXPRESS',31),null);
 });
 test('Missione mancante, negativa o fallita: nessun fallback incrociato',async()=>{
@@ -81,8 +81,8 @@ test('Disponibilita missione completa, esclusioni e capienza virtuale',async()=>
 test('Formatter reale: importi, soglie, pool della classe, nessuna assegnazione',async()=>{
  const result=await formatResults({coord:origin,coordDest:dest,localitaOrigine:'Tiggiano',localitaDestinazione:'Brindisi',start_datetime:when.toISOString(),posti_richiesti:1},[{...slot,id:'virtual_pop_test',tipo:'pop-bus',is_pool:true,tratta_catalogo_km:104.809,tratta_catalogo_minuti:77,livello_popbus:'L2'}]);
  const standard=result.find(x=>x.classe==='STANDARD'),express=result.find(x=>x.classe==='EXPRESS');
- assert.equal(standard.prezzo,27);assert.equal(standard.posti_necessari_break_even,7);assert.deepEqual(standard.veicoli_pool_ids,[429]);
- assert.equal(express.prezzo,32);assert.equal(express.posti_necessari_break_even,6);
+ assert.equal(standard.prezzo,48);assert.equal(standard.posti_necessari_break_even,4);assert.deepEqual(standard.veicoli_pool_ids,[429]);
+ assert.equal(express.prezzo,63);assert.equal(express.posti_necessari_break_even,3);
  assert.equal(standard.veicolo_id,null);assert.equal(standard.confermata,false);
  assert.equal(result.some(x=>x.classe==='SAVER'),false);
 });
@@ -90,21 +90,23 @@ test('Formatter reale: importi, soglie, pool della classe, nessuna assegnazione'
 test('Prezzo passeggero: mezzo 7 posti batte mezzo 4 posti con missione piu economica',async()=>{
  const q=await price({veicoli_pool_ids:[429,430],missioni_pool:{429:mission(58.098,44.543),430:mission(57.929,44.367)}},'EXPRESS');
  // Same rate here, but the 4-seat vehicle has slightly lower total cost.
- assert.equal(q.veicoloRiferimentoId,429);assert.equal(q.targetPasseggeri,6);
- assert.ok(Math.ceil(q.prezzo)*6*.85>=q.costoMissione);
+ assert.equal(q.veicoloRiferimentoId,429);assert.equal(q.targetPasseggeri,3);
+ assert.ok(Math.ceil(q.prezzo)*3*.85>=q.costoMissione);
 });
 test('Pool reale rilevato: costo minimo per passeggero, flotta dedicata distinta',async()=>{
  const start=records.length;
  records.push({veicolo_id:391,euro_km:1.3,posti:8},{veicolo_id:397,euro_km:1.2,posti:2},{veicolo_id:398,euro_km:1,posti:8},{veicolo_id:405,euro_km:.75,posti:7},{veicolo_id:406,euro_km:1.1,posti:8},{veicolo_id:433,euro_km:1.3,posti:8});
  const missions={391:mission(58.098,44.543),397:mission(58.098,44.543),398:mission(56.001,48.782),405:mission(58.098,44.543),406:mission(42.475,82.878),407:mission(58.098,44.543),429:mission(57.179,70.889),430:mission(57.929,44.367),432:mission(5.96,108.534),433:mission(57.929,44.367)};
  try{
-  for(const [classe,atteso,target] of [['SAVER',11,30],['STANDARD',11,30],['EXPRESS',14,24]]){
-    const q=await price({veicoli_pool_ids:records.map(x=>x.veicolo_id),missioni_pool:missions},classe);
-    assert.equal(q.veicoloRiferimentoId,407);assert.equal(Math.ceil(q.prezzo),atteso);assert.equal(q.targetPasseggeri,target);
+  const classQuotes=await calcolaPrezziClassiPopbus({veicoli_pool_ids:records.map(x=>x.veicolo_id),missioni_pool:missions},1,104.809);
+  assert.deepEqual(Object.keys(classQuotes),['SAVER','STANDARD','EXPRESS']);
+  for(const [classe,atteso,target,ref] of [['SAVER',16,21,407],['STANDARD',40,8,407],['EXPRESS',62,3,405]]){
+    const q=classQuotes[classe];
+    assert.equal(q.veicoloRiferimentoId,ref);assert.equal(Math.ceil(q.prezzo),atteso);assert.equal(q.targetPasseggeri,target);
     assert.ok(Math.ceil(q.prezzo)*target*.85>=q.costoMissione);
     console.log('REAL_SNAPSHOT',classe,q.veicoloRiferimentoId,Math.ceil(q.prezzo),target,q.costoMissione);
   }
-  for(const [classe,atteso,target] of [['STANDARD',27,7],['EXPRESS',31,6]]){
+  for(const [classe,atteso,target] of [['STANDARD',46,4],['EXPRESS',62,3]]){
     const q=await price({veicoli_pool_ids:records.filter(x=>x.veicolo_id!==407).map(x=>x.veicolo_id),missioni_pool:missions},classe);
     assert.equal(q.veicoloRiferimentoId,405);assert.equal(Math.ceil(q.prezzo),atteso);assert.equal(q.targetPasseggeri,target);
   }
@@ -114,5 +116,49 @@ test('Copertura al centesimo anche con gruppi separati e costo frazionario',asyn
  const q=await price({veicoli_pool_ids:[429],missioni_pool:{429:mission(0.001,0.001)}},'STANDARD');
  const q2=await price({veicoli_pool_ids:[429],missioni_pool:{429:mission(0.001,0.001)}},'STANDARD',2);
  assert.ok(q.compensoAutista*q.targetPasseggeri+1e-8>=104.811*.7);
- assert.ok(q2.compensoAutista+5*q.compensoAutista+1e-8>=104.811*.7);
+ assert.ok(q2.compensoAutista+(q.targetPasseggeri-2)*q.compensoAutista+1e-8>=104.811*.7);
+});
+
+test('Scelta congiunta cerca alternativa piu costosa se un minimo indipendente impedisce tre soglie distinte',()=>{
+ const v=(id,target,lordo)=>({id,target,lordo,costo:100});
+ const result=selezionaClassiPopbus({SAVER:[v(1,4,10),v(2,7,11)],STANDARD:[v(3,4,12),v(4,3,14)],EXPRESS:[v(5,3,15)]});
+ assert.deepEqual(Object.values(result).map(x=>[x.id,x.target]),[[2,7],[3,4],[5,3]]);
+});
+test('Pool impossibile: non inventa un terzo livello o prezzi',()=>{
+ const v=(id,target,lordo)=>({id,target,lordo,costo:100});
+ const result=selezionaClassiPopbus({SAVER:[v(1,2,10)],STANDARD:[v(2,2,11)],EXPRESS:[v(3,1,13)]});
+ assert.deepEqual(Object.keys(result),['SAVER','EXPRESS']);
+ const one=selezionaClassiPopbus({SAVER:[v(1,1,20)],STANDARD:[v(2,1,15)],EXPRESS:[v(3,1,16)]});
+ assert.deepEqual(Object.keys(one),['STANDARD']);
+});
+test('Eventi e A/R eventi: regola soglie precedente invariata',async()=>{
+ const q=await calcolaPrezziClassiPopbus({evento_id:119,veicoli_pool_ids:[407],missioni_pool:{407:mission(58.098,44.543)}},1,104.809);
+ assert.deepEqual(Object.values(q).map(x=>[Math.ceil(x.prezzo),x.targetPasseggeri]),[[11,30],[11,30],[14,24]]);
+});
+
+test('Soglie massime configurabili: default approvato, override ordinati, input invalidi sicuri',()=>{
+ assert.deepEqual(getPopbusTargetCaps({}),{SAVER:21,STANDARD:8,EXPRESS:4});
+ assert.deepEqual(getPopbusTargetCaps({POPBUS_SAVER_MAX_TARGET:'18',POPBUS_STANDARD_MAX_TARGET:'6',POPBUS_EXPRESS_MAX_TARGET:'3'}),{SAVER:18,STANDARD:6,EXPRESS:3});
+ for(const bad of [{POPBUS_EXPRESS_MAX_TARGET:'0'},{POPBUS_STANDARD_MAX_TARGET:'3'},{POPBUS_SAVER_MAX_TARGET:'abc'}])assert.deepEqual(getPopbusTargetCaps(bad),{SAVER:21,STANDARD:8,EXPRESS:4});
+});
+test('Override applicato alla capienza fisica senza aggirare indice o costo',async()=>{
+ const names=['POPBUS_SAVER_MAX_TARGET','POPBUS_STANDARD_MAX_TARGET','POPBUS_EXPRESS_MAX_TARGET'];
+ const original=names.map(n=>process.env[n]);
+ try{
+  Object.assign(process.env,{POPBUS_SAVER_MAX_TARGET:'18',POPBUS_STANDARD_MAX_TARGET:'6',POPBUS_EXPRESS_MAX_TARGET:'3'});
+  const q=await calcolaPrezziClassiPopbus({veicoli_pool_ids:[407],missioni_pool:{407:mission(58.098,44.543)}},1,104.809);
+  assert.deepEqual(Object.values(q).map(x=>x.targetPasseggeri),[18,6,3]);
+  for(const a of Object.values(q))assert.ok(Math.ceil(a.prezzo)*a.targetPasseggeri*.85>=a.costoMissione);
+ }finally{names.forEach((n,i)=>{if(original[i]===undefined)delete process.env[n];else process.env[n]=original[i]})}
+});
+test('Anteprima di un altro veicolo o soglia incompatibile non annulla il tetto della classe',async()=>{
+ const form={coord:origin,coordDest:dest,localitaOrigine:'Tiggiano',localitaDestinazione:'Brindisi',start_datetime:when.toISOString(),posti_richiesti:1};
+ const artifact={...slot,id:'virtual_pop_test',tipo:'pop-bus',is_pool:true,tratta_catalogo_km:104.809,tratta_catalogo_minuti:77,livello_popbus:'L2'};
+ const compatible={stato:'in_formazione',veicolo_riferimento_id:429,posti_in_formazione:1,ricavo_attuale:48,costo_attivazione:160.14,soglia_attivazione_lorda:188.40};
+ for(const [formation,shown] of [[compatible,true],[{...compatible,veicolo_riferimento_id:432},false],[{...compatible,soglia_attivazione_lorda:240.01},false]]){
+   const q=await formatResults(form,[{...artifact,formazioni_popbus:{STANDARD:formation}}]);
+   const p=q.find(x=>x.classe==='STANDARD');assert.equal(p.posti_necessari_break_even,4);assert.equal(p.formazione_disponibile,shown);
+   if(shown)assert.equal(p.posti_in_formazione+p.posti_mancanti_stimati,4);
+   else assert.equal(p.posti_mancanti_stimati,null);
+ }
 });

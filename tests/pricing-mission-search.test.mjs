@@ -49,15 +49,15 @@ const {verificaDomanda}=await import('../services/search/domanda.mjs');
 const form={coord:origin,coordDest:dest,localitaOrigine:'Tiggiano',localitaDestinazione:'Brindisi',start_datetime:'2027-01-06T10:00:00Z',posti_richiesti:1,livelli_v3:true,punti_da_confermare:true,catalogo_fermate:true};
 test('Search engine e formatter: Tiggiano Brindisi, privata + Standard Express Saver, nessun veicolo dedicato assegnato',async()=>{
  const q=await cercaSlotUltra(form,{prenotazioneCatalogo:true});const priv=q.find(x=>x.id==='priv_429'),standard=q.find(x=>x.classe==='STANDARD'&&x.tipo==='pop-bus'),express=q.find(x=>x.classe==='EXPRESS'),saver=q.find(x=>x.classe==='SAVER');
- assert.equal(priv.prezzo,194.81);assert.equal(standard.prezzo,11);assert.equal(standard.posti_necessari_break_even,30);
- assert.equal(express.prezzo,13);assert.equal(express.posti_necessari_break_even,24);assert.equal(saver.prezzo,11);assert.equal(saver.posti_necessari_break_even,30);
+ assert.equal(priv.prezzo,194.81);assert.equal(standard.prezzo,39);assert.equal(standard.posti_necessari_break_even,8);
+ assert.equal(express.prezzo,63);assert.equal(express.posti_necessari_break_even,3);assert.equal(saver.prezzo,15);assert.equal(saver.posti_necessari_break_even,21);
  assert.deepEqual(saver.veicoli_pool_ids,[]);assert.equal(saver.veicolo_id,null);assert.match(saver.messaggio,/in formazione/);
  assert.equal(saver.confermata,false);assert.equal(saver.punti_da_confermare,true);
  assert.deepEqual(await verificaDomanda(fakeDb,[saver],async()=>{throw Error('No commercial dispatch') }),[[]]);
  assert.equal(standard.fermate_pixel_popbus.salita.fermata_id,'421');
 });
 test('Search engine: route di ritorno privata fallita non crea preventivo sottostimato; PopBus formazioni restano separate',async()=>{
- broken=true;try{const q=await cercaSlotUltra(form,{prenotazioneCatalogo:true});assert.equal(q.some(x=>x.id==='priv_429'),false);assert.equal(q.find(x=>x.classe==='STANDARD'&&x.tipo==='pop-bus')?.prezzo,11)}finally{broken=false}
+ broken=true;try{const q=await cercaSlotUltra(form,{prenotazioneCatalogo:true});assert.equal(q.some(x=>x.id==='priv_429'),false);assert.equal(q.find(x=>x.classe==='STANDARD'&&x.tipo==='pop-bus')?.prezzo,39)}finally{broken=false}
 });
 test('Nessuna disponibilita Saver: non offre classe senza mezzo capiente',async()=>{
  noBus=true;try{const q=await cercaSlotUltra({...form,posti_richiesti:8},{prenotazioneCatalogo:true});assert.equal(q.length,0)}finally{noBus=false}

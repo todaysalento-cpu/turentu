@@ -13,7 +13,7 @@ import { loadCachesUltra, CacheStore } from './search.cache.js';
 import { filterDisponibilita } from './engine/availability.engine.js';
 import { formatResults } from './formatter/search.formatter.js';
 import { getDurataDistanza } from '../../utils/maps.util.js';
-import { calcolaPrezzo } from '../../utils/pricing.util.js';
+import { calcolaPrezziClassiPopbus } from '../../utils/pricing.util.js';
 import { anteprimaFormazionePopbus } from '../popbus/v2/formation-preview.js';
 import { cercaPopbusAttivate } from './popbus-active-search.service.js';
 import { assegnaFermatePixel, cercaFermataLocalePixel } from '../popbus/v2/popbus-stop-candidates.service.js';
@@ -28,7 +28,6 @@ import { generaCoppieFermatePopbus } from './popbus-fermate-alternative.service.
 import { cercaCatalogoPrenotabile, cercaCatalogoTerritoriale } from './search-catalogo-territoriale.service.js';
 
 const GEOHASH_PRECISION_TRATTA = 5;
-const CLASSI_ANTEPRIMA_POPBUS = ['EXPRESS', 'STANDARD', 'SAVER'];
 // PIXEL e POPBUS V2 condividono i nodi territoriali persistenti.
 // Il resolver identifica la localita' e il comune ISTAT: non usa una soglia
 // di distanza dal nodo piu' vicino e distingue le frazioni dello stesso comune.
@@ -152,28 +151,8 @@ async function caricaAnteprimaFormazione({
         return null;
     }
 
-    const prezzi = {};
-
-    for (const classe of CLASSI_ANTEPRIMA_POPBUS) {
-        const prezzo = await calcolaPrezzo(
-            slot,
-            postiRichiesti,
-            'pop-bus',
-            slot.km_utente,
-            slot.km_totali_percorso,
-            0,
-            classe,
-            slot.km_avvicinamento,
-            slot.km_riposizionamento
-        );
-
-        if (
-            prezzo &&
-            Number.isFinite(Number(prezzo.prezzo))
-        ) {
-            prezzi[classe] = Math.max(1, Math.ceil(Number(prezzo.prezzo)));
-        }
-    }
+    const classPrices=await calcolaPrezziClassiPopbus(slot,postiRichiesti,slot.km_utente,slot.km_avvicinamento,slot.km_riposizionamento);
+    const prezzi=Object.fromEntries(Object.entries(classPrices).filter(([,p])=>p&&Number.isFinite(Number(p.prezzo))).map(([c,p])=>[c,Math.max(1,Math.ceil(Number(p.prezzo)))]));
 
     if (!Object.keys(prezzi).length) {
         console.warn(
@@ -358,7 +337,6 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
     let orarioAndataUtente = new Date(
         richiesta.start_datetime || new Date()
     );
-
 
     let orarioRitornoUtente = richiesta.return_datetime
         ? new Date(richiesta.return_datetime)
@@ -906,7 +884,6 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
             console.error('[POPBUS ACTIVE SEARCH] Errore:', err.message);
         }
     }
-
 
     let risultatiFinali = [
         ...risultatiCondivise,

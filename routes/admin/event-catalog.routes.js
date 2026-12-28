@@ -137,7 +137,10 @@ router.get('/catalogo', async (_req,res,next)=>{
                 WHERE s.evento_id=e.id
                   AND NULLIF(TRIM(s.sorgente),'') IS NOT NULL
                 ORDER BY s.sorgente
-            ) AS fonti
+            ) AS fonti,
+            to_char(e.created_at AT TIME ZONE 'Europe/Rome','YYYY-MM-DD') AS inserted_day,
+            COALESCE(e.lat BETWEEN -90 AND 90 AND e.lng BETWEEN -180 AND 180 AND e.lat<>0 AND e.lng<>0,false) AS gps_ok,
+            COALESCE(NULLIF(trim(e.descrizione),'') IS NOT NULL AND trim(e.descrizione) !~* '^fonte:[[:space:]]*[^[:space:]]+[[:space:]]*$',false) AS description_ok
             ${qualityFields}
             FROM public.eventi e
             ${qualityJoin}

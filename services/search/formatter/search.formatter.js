@@ -584,7 +584,7 @@ export async function formatResults(
 
                                         is_pool: true,
                                         veicoli_pool_ids:
-                                            poolSicuro,
+                                            p.veicoliPoolValidi ?? poolSicuro,
 
                                         servizi: {},
 

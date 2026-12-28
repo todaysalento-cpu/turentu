@@ -94,18 +94,33 @@ test('Condivisa: prenotazione successiva ricalcola il totale e conserva le autor
     const prima = { id: 1, tratta_id: 12, start_offset: 0, end_offset: 10000,
         km_utente: '10', posti_richiesti: 2 };
     const seconda = { ...prima, id: 2 };
-    const corse = [{ id: 9, tipo_corsa: 'condivisa', stato: 'prenotabile', posti_totali: 8,
+    const corse = [{ id: 9, veicolo_id: 429, tipo_corsa: 'condivisa', stato: 'prenotabile', posti_totali: 8,
         prezzo_fisso: '110', prenotazione_origine_id: 1,
         base_condivisa_riempimento: '100', percentuale_condivisa_riempimento: '40' }];
     const segmenti = { startIdx: 0, endIdx: 1, startOffset: 0, endOffset: 10000, tratta_id: 12 };
     const aggiornamenti = [];
     let importoAutorizzato = '110';
+    let documentsApproved = false;
     const client = {
         async query(sql, values) {
             const statement = sql.trim();
             if (statement.startsWith('SELECT * FROM corse')) {
                 assert.match(statement, /FOR UPDATE/);
                 return { rows: corse };
+            }
+            // Fixture reflects the current production commercial guard; no bypass.
+            if (statement.startsWith('SELECT v.id FROM public.veicolo')) {
+                assert.match(statement, /FOR UPDATE OF v, u/);
+                assert.deepEqual(values, [429]);
+                return {rows:[{id:429}]};
+            }
+            if (statement.startsWith('SELECT v.id AS vehicle_id')) {
+                assert.deepEqual(values, [429]);
+                return {rows:[{vehicle_id:429,driver_id:7,operator_type:'autista',
+                    operator_deleted_at:null,operator_mode:'singolo',operator_environment:'produzione',
+                    vehicle_environment:'produzione',commercial_enabled:true,vehicle_status:'attivo',
+                    verification_status:'verificato',license_number:'TEST',license_city:'TEST',
+                    documents_approved:documentsApproved}]};
             }
             if (statement.startsWith('SELECT id, direzione')) {
                 return { rows: [{ stato_temporale: 'programmato', partenza_prevista: new Date() }] };
@@ -125,6 +140,9 @@ test('Condivisa: prenotazione successiva ricalcola il totale e conserva le autor
         },
     };
 
+    await assert.rejects(prenotaCorsa(corse[0],42,2,segmenti,client),{code:'COMMERCIAL_RESERVATION_DENIED'});
+    assert.deepEqual(aggiornamenti,[]);
+    documentsApproved=true;
     const prenotazione = await prenotaCorsa(corse[0], 42, 2, segmenti, client);
     assert.equal(prenotazione.prezzo_totale, 60);
     assert.deepEqual(aggiornamenti[0][1], [9, 120, 1, 100, 40]);

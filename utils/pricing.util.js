@@ -508,7 +508,7 @@ export async function calcolaPrezzo(
                 console.log(
                     '\n========== 🚌 POPBUS PRICING V2 MULTI-VEICOLO =========='
                 );
-                if (kmComplessiviOperativi <= 0) {
+                if (safeKmUtente <= 0 && kmComplessiviOperativi <= 0) {
                     console.warn('[POPBUS] Distanza operativa non valida');
                     prezzoCalcolato = null;
                     break;
@@ -597,9 +597,28 @@ export async function calcolaPrezzo(
 
                 dettagli.veicoliIdonei = poolFiltrato.length;
 
-                const poolCapiente = poolFiltrato.filter(v =>
-                    v.posti >= postiUtente
-                );
+                // New search quotes carry independent, complete road missions.
+                // Legacy single-vehicle callers retain their explicit metrics.
+                const byVehicle = corsa?.missioni_pool;
+                const perVehicle = byVehicle !== undefined;
+                const poolCapiente = poolFiltrato.filter(v => v.posti >= postiUtente).flatMap(v => {
+                    const m = perVehicle ? byVehicle?.[v.id] : {
+                        km_avvicinamento: avvicinamento, km_riposizionamento: riposizionamento
+                    };
+                    if (!m || !Number.isFinite(m.km_avvicinamento) || m.km_avvicinamento < 0 ||
+                        !Number.isFinite(m.km_riposizionamento) || m.km_riposizionamento < 0) return [];
+                    const km = safeKmUtente + m.km_avvicinamento + m.km_riposizionamento;
+                    if (!(km > 0) || !Number.isFinite(km)) return [];
+                    const costo = v.euro_km * km;
+                    if (!(costo > 0) || !Number.isFinite(costo)) return [];
+                    const target = Math.min(v.posti, Math.max(1, Math.round(v.posti * 2 * config.soglia)));
+                    // Round the net amount per seat upwards, never below mission/target.
+                    // This guarantees coverage also when requests arrive separately.
+                    const unitario = perVehicle ? Math.max(PREZZO_MINIMO, arrotondaEuroSuperiore(costo / target)) : costo / target;
+                    const lordo = arrotondaEuroSuperiore(unitario * postiUtente / (1 - COMMISSIONE_TURENTU));
+                    return [{...v, km, costo, target, unitario, lordo}];
+                });
+                if (perVehicle) dettagli.veicoliPoolValidi = poolCapiente.map(v => v.id);
                 dettagli.veicoliCapienti = poolCapiente.length;
                 dettagli.maggiorazioneMassimaPool = Math.max(0, ...poolCapiente.map(v => v.maggiorazione || 0));
 
@@ -613,23 +632,22 @@ export async function calcolaPrezzo(
                     break;
                 }
 
-                // Nel pool multi-veicolo il riferimento per il prezzo
-                // è il veicolo capiente dal minor costo operativo stimato,
-                // non quello con indice €/km/posto più basso.
-                // Questo NON riserva il mezzo e NON garantisce disponibilità.
-                const mezzo = [...poolCapiente].sort((a, b) =>
-                    a.euro_km - b.euro_km ||
-                    a.indice - b.indice ||
-                    a.id - b.id
+                // Select the cheapest purchasable quote, not the cheapest vehicle
+                // mission alone. At equal displayed price prefer the lower
+                // activation threshold, then the lower precise quote/cost.
+                // This is a reference for demand; it never assigns a vehicle.
+                const mezzo = [...poolCapiente].sort((a,b) => perVehicle
+                    ? Math.ceil(a.lordo) - Math.ceil(b.lordo) ||
+                        a.target - b.target || a.lordo - b.lordo || a.costo - b.costo || a.id - b.id
+                    : a.costo - b.costo || a.indice - b.indice || a.id - b.id
                 )[0];
-
-                dettagli.criterioSelezione = 'minor_costo_km_tra_veicoli_capienti';
+                dettagli.criterioSelezione = perVehicle ? 'minor_prezzo_passeggero_con_copertura_missione' : 'minor_costo_missione_tra_veicoli_capienti';
+                dettagli.kmComplessiviOperativi = mezzo.km;
                 dettagli.avvisoCapienza =
-                    'Capienza verificata sulla singola richiesta; disponibilità, percorso e assegnazione verificati dal matching.';
+                    'Capienza verificata sulla singola richiesta; disponibilita, percorso e assegnazione verificati dal matching.';
 
                 const breakEvenTotale =
-                    mezzo.euro_km *
-                    kmComplessiviOperativi;
+                    mezzo.costo;
 
                 // Modello commerciale A/R:
                 // posti del veicolo moltiplicati
@@ -646,11 +664,9 @@ export async function calcolaPrezzo(
                 // per una formazione sulla stessa tratta/segmento.
                 // Se le tratte non si sovrappongono, il matching potrà
                 // sfruttare il ricambio dei posti sui singoli segmenti.
-                targetPasseggeri = Math.min(mezzo.posti, targetTeorico);
+                targetPasseggeri = mezzo.target;
 
-                const prezzoUnitario =
-                    breakEvenTotale /
-                    targetPasseggeri;
+                const prezzoUnitario = mezzo.unitario;
 
                 prezzoCalcolato =
                     prezzoUnitario *
@@ -692,7 +708,7 @@ export async function calcolaPrezzo(
                         indice:
                             mezzo.indice,
                         km_operativi:
-                            kmComplessiviOperativi,
+                            mezzo.km,
                         costo_missione:
                             breakEvenTotale,
                         posti_totali_missione:

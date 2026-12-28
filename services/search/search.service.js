@@ -1,4 +1,5 @@
 import { raccoltaVirtuale, separaDomanda } from './domanda.mjs';
+import { createMissionRouting, vehicleMission, poolMissions, normalizePoint } from './mission-routing.js';
 import { eventoDemandEnabled, ritornoEventoConfermatoValido } from './popbus-event-demand.service.js';
 import { cercaLivelli, livelliAttivi } from './popbus-livelli.js';
 import { cercaL1, l1Enabled } from './popbus-l1.js';
@@ -170,7 +171,7 @@ async function caricaAnteprimaFormazione({
             prezzo &&
             Number.isFinite(Number(prezzo.prezzo))
         ) {
-            prezzi[classe] = Number(prezzo.prezzo);
+            prezzi[classe] = Math.max(1, Math.ceil(Number(prezzo.prezzo)));
         }
     }
 
@@ -462,6 +463,7 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
     }
     const distanzaKm = info.distanzaKm;
     const distanzaMetri = distanzaKm * 1000;
+    const missionRoute = createMissionRouting(getDurataDistanza);
     let domanda = [];
     try {
         domanda = await raccoltaVirtuale(pool,getDurataDistanza,{lat,lon},{lat:destLat,lon:destLon},orarioAndataUtente,info.durataMs,postiRichiesti);
@@ -810,58 +812,11 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
                         return null;
                     }
 
-                    let kmAvv = distVeicoloGeo;
-
-                    try {
-                        const infoAvv =
-                            await getDurataDistanza(
-                                {
-                                    lat: Number(latVeicolo),
-                                    lon: Number(lonVeicolo)
-                                },
-                                { lat, lon }
-                            );
-
-                        if (
-                            infoAvv &&
-                            infoAvv.distanzaKm
-                        ) {
-                            kmAvv = infoAvv.distanzaKm;
-                        }
-                    } catch (err) {}
-
-                    let kmRip = 0;
-
-                    const latBase = disp.lat_base;
-                    const lonBase = disp.lon_base;
-
-                    if (
-                        latBase !== null &&
-                        latBase !== undefined &&
-                        lonBase !== null &&
-                        lonBase !== undefined
-                    ) {
-                        try {
-                            const infoRip =
-                                await getDurataDistanza(
-                                    {
-                                        lat: destLat,
-                                        lon: destLon
-                                    },
-                                    {
-                                        lat: Number(latBase),
-                                        lon: Number(lonBase)
-                                    }
-                                );
-
-                            if (
-                                infoRip &&
-                                infoRip.distanzaKm
-                            ) {
-                                kmRip = infoRip.distanzaKm;
-                            }
-                        } catch (err) {}
-                    }
+                    const mission = await vehicleMission({disp,origine:{lat,lon},destinazione:{lat:destLat,lon:destLon},partenza:orarioAndataUtente,tratta:info,immediata:isImmediata,route:missionRoute});
+                    // Never quote an incomplete private mission.
+                    if (!mission) return null;
+                    const kmAvv = mission.km_avvicinamento;
+                    const kmRip = mission.km_riposizionamento;
 
                     const slotPrivato = {
                         id: `priv_${veicoloId}`,
@@ -975,105 +930,26 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
             );
 
         if (veicoliDisponibiliIds.length > 0) {
-        let kmAvvFallback = 0;
-        let kmRipFallback = 0;
-
-        if (veicoliDisponibiliEntries.length > 0) {
-            let minDistance = Infinity;
-            let migliorVeicolo = null;
-
-            for (const [vId, disp] of veicoliDisponibiliEntries) {
-                const latV =
-                    isImmediata &&
-                    disp.lat_live != null
-                        ? disp.lat_live
-                        : disp.lat_base;
-
-                const lonV =
-                    isImmediata &&
-                    disp.lon_live != null
-                        ? disp.lon_live
-                        : disp.lon_base;
-
-                if (
-                    latV != null &&
-                    lonV != null
-                ) {
-                    const distGeo = turf.distance(
-                        pStart,
-                        turf.point([
-                            Number(lonV),
-                            Number(latV)
-                        ]),
-                        { units: 'kilometers' }
-                    );
-
-                    if (distGeo < minDistance) {
-                        minDistance = distGeo;
-                        migliorVeicolo = disp;
-                    }
-                }
-            }
-
-            if (migliorVeicolo) {
-                kmAvvFallback = minDistance;
-
-                try {
-                    const latV =
-                        isImmediata &&
-                        migliorVeicolo.lat_live != null
-                            ? migliorVeicolo.lat_live
-                            : migliorVeicolo.lat_base;
-
-                    const lonV =
-                        isImmediata &&
-                        migliorVeicolo.lon_live != null
-                            ? migliorVeicolo.lon_live
-                            : migliorVeicolo.lon_base;
-
-                    const infoAvv =
-                        await getDurataDistanza(
-                            {
-                                lat: Number(latV),
-                                lon: Number(lonV)
-                            },
-                            { lat, lon }
-                        );
-
-                    if (infoAvv?.distanzaKm) {
-                        kmAvvFallback =
-                            infoAvv.distanzaKm;
-                    }
-                } catch (e) {}
-
-                if (
-                    migliorVeicolo.lat_base != null &&
-                    migliorVeicolo.lon_base != null
-                ) {
-                    try {
-                        const infoRip =
-                            await getDurataDistanza(
-                                {
-                                    lat: destLat,
-                                    lon: destLon
-                                },
-                                {
-                                    lat: Number(
-                                        migliorVeicolo.lat_base
-                                    ),
-                                    lon: Number(
-                                        migliorVeicolo.lon_base
-                                    )
-                                }
-                            );
-
-                        if (infoRip?.distanzaKm) {
-                            kmRipFallback =
-                                infoRip.distanzaKm;
-                        }
-                    } catch (e) {}
-                }
-            }
+        const dedicatedIds = new Set(domanda.map(([id])=>Number(id)));
+        // Attach route-specific missions to every virtual quote, never reuse the
+        // closest vehicle's distance for another vehicle's tariff.
+        async function prepareMissionSlot(slot, pickup, dropoff, metrics) {
+            const origine=normalizePoint(pickup),destinazione=normalizePoint(dropoff);
+            if(!origine||!destinazione)return null;
+            const tratta = Number.isFinite(metrics?.distanzaKm) && metrics.distanzaKm>0 && Number.isFinite(metrics?.durataMs) && metrics.durataMs>0 ? metrics : await missionRoute(origine,destinazione);
+            if(!tratta || !(tratta.distanzaKm>0) || !(tratta.durataMs>0))return null;
+            const missioni_pool=await poolMissions({entries:veicoliDisponibiliEntries,domandaIds:dedicatedIds,origine,destinazione,partenza:orarioAndataUtente,tratta,immediata:isImmediata,route:missionRoute});
+            if(!Object.keys(missioni_pool).length)return null;
+            const prepared={...slot,missioni_pool,veicoli_pool_ids:Object.keys(missioni_pool).map(Number),
+                tratta_catalogo_km:tratta.distanzaKm,tratta_catalogo_minuti:tratta.durataMs/60000,
+                km_utente:tratta.distanzaKm,km_totali_percorso:tratta.distanzaKm,
+                km_avvicinamento:0,km_riposizionamento:0};
+            try {
+              const anteprima=await caricaAnteprimaFormazione({origineNodoId:prepared.origine_nodo_territoriale_id,
+                 destinazioneNodoId:prepared.destinazione_nodo_territoriale_id,start_datetime:orarioAndataUtente.toISOString(),postiRichiesti,slot:prepared});
+              if(anteprima){prepared.formazioni_popbus=anteprima;prepared.anteprima_formazione=true;}
+            }catch(err){console.warn('[POPBUS PREVIEW] Anteprima non disponibile',err.code??err.name)}
+            return prepared;
         }
 
         // La ricerca PIXEL Çù informativa: un errore non blocca le corse private.
@@ -1242,14 +1118,8 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
             distanza: distanzaMetri,
             distanzaKm,
             km_utente: kmPopbus,
-            km_totali_percorso:
-                kmPopbus +
-                kmAvvFallback +
-                kmRipFallback,
-            km_avvicinamento:
-                kmAvvFallback,
-            km_riposizionamento:
-                kmRipFallback,
+            km_totali_percorso: kmPopbus,
+            missioni_pool: {},
             start_offset: 0,
             end_offset: distanzaMetri,
             startOffset: 0,
@@ -1259,54 +1129,6 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
             messaggio:
                 'Opzioni POPBUS virtuali disponibili, in attesa di attivazione.'
         };
-
-        // Anteprima informativa: un errore non deve interrompere la ricerca.
-        try {
-            const anteprima =
-                await caricaAnteprimaFormazione({
-                    origineNodoId: pixelContext.origine_nodo_territoriale_id,
-                    destinazioneNodoId: pixelContext.destinazione_nodo_territoriale_id,
-                    start_datetime:
-                        orarioAndataUtente.toISOString(),
-                    postiRichiesti,
-                    slot: virtualPopSlot
-                });
-
-            if (anteprima) {
-                virtualPopSlot.formazioni_popbus =
-                    anteprima;
-
-                virtualPopSlot.anteprima_formazione =
-                    true;
-
-                console.log(
-                    '[POPBUS PREVIEW ATTACHED]',
-                    {
-                        slot_id: virtualPopSlot.id,
-                        classi: Object.keys(anteprima),
-                        express_presente:
-                            Boolean(anteprima.EXPRESS),
-                        express_stato:
-                            anteprima.EXPRESS?.stato ?? null,
-                        express_posti_esistenti:
-                            anteprima.EXPRESS?.posti_in_formazione ?? null,
-                        express_posti_mancanti:
-                            anteprima.EXPRESS?.posti_mancanti_stimati ?? null,
-                        express_posti_mancanti_dopo:
-                            anteprima.EXPRESS?.posti_mancanti_dopo_richiesta_stimati ?? null
-                    }
-                );
-            } else {
-                console.warn(
-                    '[POPBUS PREVIEW ATTACHED] Anteprima nulla: il formatter potrebbe usare un fallback'
-                );
-            }
-        } catch (err) {
-            console.warn(
-                '[POPBUS PREVIEW] Anteprima non disponibile:',
-                err.message
-            );
-        }
 
         try {
             virtualPopSlot.fermate_formazione_popbus = raccolta ? null : await cercaFermateFormazionePopbus({
@@ -1366,7 +1188,7 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
                     ...(pair.l3_dinamica ? ['l3_dinamica', pair.richiesta] : []),
                     ...(pair.evento_dinamico ? ['evento_dinamico', pair.richiesta] : [])
                 ])).digest('hex').slice(0, 16);
-                risultatiFinali.push({
+                const candidateSlot = {
                     ...virtualPopSlot,
                     id: `virtual_pop_catalogo_${key}`,
                     origine_nodo_territoriale_id: salita.nodo_territoriale_id,
@@ -1380,11 +1202,15 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
                     tratta_catalogo_km: pair.distanza_tratta_km,
                     tratta_catalogo_minuti: pair.durata_tratta_minuti,
                     fermate_formazione_popbus: null
-                });
+                };
+                const prepared=await prepareMissionSlot(candidateSlot,salita,discesa,{
+                    distanzaKm:pair.distanza_tratta_km,durataMs:pair.durata_tratta_minuti*60000});
+                if(prepared)risultatiFinali.push(prepared);
             }
         } else if (!strictL1 && !prenotazioneCatalogo && !richiesta.evento_id &&
                    fermate?.salita?.fermata_id && fermate?.discesa?.fermata_id) {
-            risultatiFinali.push(virtualPopSlot);
+            const prepared=await prepareMissionSlot(virtualPopSlot,fermate.salita,fermate.discesa);
+            if(prepared)risultatiFinali.push(prepared);
         }
         }
     }

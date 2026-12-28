@@ -443,8 +443,9 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
     const distanzaMetri = distanzaKm * 1000;
     const missionRoute = createMissionRouting(getDurataDistanza);
     let domanda = [];
+    const domandaPerSlot = new Map();
     try {
-        domanda = await raccoltaVirtuale(pool,missionRoute,{lat,lon},{lat:destLat,lon:destLon},orarioAndataUtente,info.durataMs,postiRichiesti);
+        domanda = await raccoltaVirtuale(pool,{lat,lon},orarioAndataUtente,info.durataMs,postiRichiesti);
     } catch (e) { console.warn('[PopBus] Raccolta indisponibile', e.code || e.name); }
     if (!commercialIds.size && !domanda.length) return [];
 
@@ -907,7 +908,7 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
             );
 
         if (veicoliDisponibiliIds.length > 0) {
-        const dedicatedIds = new Set(domanda.map(([id])=>Number(id)));
+        const dedicatedIds = new Set(domanda.filter(([id])=>!commercialIds.has(id)).map(([id])=>Number(id)));
         // Attach route-specific missions to every virtual quote, never reuse the
         // closest vehicle's distance for another vehicle's tariff.
         async function prepareMissionSlot(slot, pickup, dropoff, metrics) {
@@ -917,6 +918,13 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
             if(!tratta || !(tratta.distanzaKm>0) || !(tratta.durataMs>0))return null;
             const missioni_pool=await poolMissions({entries:veicoliDisponibiliEntries,domandaIds:dedicatedIds,origine,destinazione,partenza:orarioAndataUtente,tratta,immediata:isImmediata,route:missionRoute});
             if(!Object.keys(missioni_pool).length)return null;
+            // Bind checkout revalidation to the precise catalog mission used for this slot.
+            const refs=new Map();
+            for(const [id,row] of domanda){
+                const m=missioni_pool[id];
+                if(m&&!commercialIds.has(id))refs.set(id,{...row,from:m.from,to:m.to});
+            }
+            domandaPerSlot.set(slot.id,refs);
             const prepared={...slot,missioni_pool,veicoli_pool_ids:Object.keys(missioni_pool).map(Number),
                 tratta_catalogo_km:tratta.distanzaKm,tratta_catalogo_minuti:tratta.durataMs/60000,
                 km_utente:tratta.distanzaKm,km_totali_percorso:tratta.distanzaKm,
@@ -1210,5 +1218,5 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
         return_datetime:
             orarioRitornoUtente ||
             orarioEventoRitorno
-    }, risultatiFinali), domanda);
+    }, risultatiFinali), domandaPerSlot);
 }

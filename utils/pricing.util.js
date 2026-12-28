@@ -305,7 +305,7 @@ async function getDettaglioPool(veicoli_ids) {
 // Search-only, server-owned selection. Never accept a client vehicle override.
 const POOL_SELECTION = Symbol('pool_selection');
 const CLASS_ORDER = ['SAVER','STANDARD','EXPRESS'];
-const DEFAULT_TARGET_CAPS=Object.freeze({SAVER:21,STANDARD:8,EXPRESS:4});
+const DEFAULT_TARGET_CAPS=Object.freeze({SAVER:27,STANDARD:8,EXPRESS:4});
 let lastInvalidCaps=null;
 export function getPopbusTargetCaps(env=process.env){
     const values=Object.fromEntries(CLASS_ORDER.map(c=>[c,env['POPBUS_'+c+'_MAX_TARGET']==null||env['POPBUS_'+c+'_MAX_TARGET']===''?DEFAULT_TARGET_CAPS[c]:Number(env['POPBUS_'+c+'_MAX_TARGET'])]));
@@ -319,7 +319,7 @@ export function getPopbusTargetCaps(env=process.env){
 function configForClass(classe){
     const base=CLASSI_CONFIG[classe]??CLASSI_CONFIG.STANDARD;
     const c=classe==='SAVER'||classe==='EXPRESS'?classe:'STANDARD';
-    return {...base,maxTarget:getPopbusTargetCaps()[c]};
+    return {...base,physicalRate:c==='SAVER'?0.90:base.soglia,maxTarget:getPopbusTargetCaps()[c]};
 }
 const physicalThresholds = corsa => corsa?.missioni_pool !== undefined && corsa?.evento_id == null && !corsa?.direttrice_id;
 const displayFare = v => Math.max(1, Math.ceil(v.lordo));
@@ -340,7 +340,8 @@ function poolCandidates(poolFiltrato,config,corsa,postiUtente,kmUtente,avvicinam
         // supply. Event/legacy A/R policy remains untouched.
         const postiMissione=physicalThresholds(corsa)?v.posti:v.posti*2;
         const cap=physicalThresholds(corsa)?config.maxTarget:v.posti;
-        const target=Math.min(v.posti,cap,Math.max(1,Math.round(postiMissione*config.soglia)));
+        const rate=physicalThresholds(corsa)?config.physicalRate:config.soglia;
+        const target=Math.min(v.posti,cap,Math.max(1,Math.round(postiMissione*rate)));
         const unitario=perVehicle?Math.max(PREZZO_MINIMO,arrotondaEuroSuperiore(costo/target)):costo/target;
         const lordo=arrotondaEuroSuperiore(unitario*postiUtente/(1-COMMISSIONE_TURENTU));
         return [{...v,km,costo,target,unitario,lordo,postiMissione}];
@@ -710,7 +711,7 @@ export async function calcolaPrezzo(
 
                 const targetTeorico = Math.max(
                     1,
-                    Math.round(postiTotaliMissione * config.soglia)
+                    Math.round(postiTotaliMissione * (physicalThresholds(corsa)?config.physicalRate:config.soglia))
                 );
 
                 // Il target economico non può eccedere i posti fisici
@@ -745,7 +746,7 @@ export async function calcolaPrezzo(
                 dettagli.tariffaKm =
                     mezzo.euro_km;
 
-                dettagli.sogliaPercentuale = config.soglia;
+                dettagli.sogliaPercentuale = physicalThresholds(corsa)?config.physicalRate:config.soglia;
                 if(physicalThresholds(corsa))dettagli.sogliaMassimaClasse=config.maxTarget;
 
                 dettagli.indiceEfficienza =
@@ -767,7 +768,7 @@ export async function calcolaPrezzo(
                         posti_totali_missione:
                             postiTotaliMissione,
                         soglia:
-                            config.soglia,
+                            dettagli.sogliaPercentuale,
                         target_passeggeri:
                             targetPasseggeri,
                         target_teorico_ar: targetTeorico,

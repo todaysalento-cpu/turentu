@@ -12,33 +12,26 @@ const sql = `SELECT r.mezzo,r.targa,ST_Y(r.coord::geometry) AS lat_base,
  AND ST_DWithin(r.coord::geography,ST_SetSRID(ST_MakePoint($1,$2),4326)::geography,r.raggio_km*1000)
  AND EXISTS (SELECT 1 FROM public.tariffe t WHERE t.veicolo_id=r.mezzo AND t.euro_km>0)
  ORDER BY r.mezzo`
-export async function raccoltaVirtuale(db,route,o,d,when,ms,n){
+export async function raccoltaVirtuale(db,o,when,ms,n){
  const start=+when
  if(!Number.isSafeInteger(n)||n<1||!Number.isFinite(start)||start<=Date.now()||!(ms>0))return []
  const args=[o.lon,o.lat,n]
  const {rows}=await db.query(sql,args)
- const out=[]
- for(const row of rows){
-  const base={lat:Number(row.lat_base),lon:Number(row.lon_base)}
-  const leg=async(a,b)=>{
-   if(a.lat===b.lat&&a.lon===b.lon)return 0
-   const r=await route(a,b)
-   return Number.isFinite(r?.durataMs)&&r.durataMs>0?r.durataMs:NaN
-  }
-  const from=start-await leg(base,o),to=start+ms+await leg(d,base)
-  if(from>Date.now()&&turno(row,from,to))out.push([Number(row.mezzo),{...row,args,from,to}])
- }
- return out
+ // The selected catalog stops determine the real mission and recurring shift.
+ // At admission only geographical radius, active status, capacity and tariff apply.
+ return rows.map(row=>[Number(row.mezzo),{...row,args}])
 }
 function virtual(q){
  return q?.tipo==='pop-bus'&&q.operazione==='richiesta_virtuale'&&q.is_pool===true&&
   q.veicolo_id===null&&q.corsa_id===null&&q.direttrice_id===null&&String(q.id).startsWith('virtual_pop_')
 }
-export function separaDomanda(results,entries){
- if(!entries.length)return results
- const map=new Map(entries)
+export function separaDomanda(results,entriesBySlot){
  for(const q of results){
   if(!virtual(q)||!Array.isArray(q.veicoli_pool_ids))continue
+  const suffix='_'+String(q.classe).toLowerCase()
+  if(!String(q.id).endsWith(suffix))continue
+  const map=entriesBySlot.get(String(q.id).slice(0,-suffix.length))
+  if(!map)continue
   const refs=q.veicoli_pool_ids.map(Number).filter(x=>map.has(x))
   if(!refs.length)continue
   q.veicoli_pool_ids=q.veicoli_pool_ids.filter(x=>!map.has(Number(x)))

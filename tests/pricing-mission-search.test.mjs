@@ -10,8 +10,8 @@ add(origin,dest,99.795);add(pickup,drop,104.809);
 add(A,origin,58.028);add(dest,A,65.933);add(B,origin,6.809);add(dest,B,103.578);
 add(A,pickup,58.028);add(drop,A,65.933);add(B,pickup,6.809);add(drop,B,103.578);
 add(C,origin,57.314);add(dest,C,39.588);add(C,pickup,57.314);add(drop,C,39.588);
-let broken=false, noBus=false;
-const route=async(a,b)=>{if(broken&&key(a)===key(dest)&&key(b)===key(A))return {distanzaKm:0,durataMs:0};return table.get(key(a)+'>'+key(b))??null;};
+let broken=false, noBus=false, rawReturnBroken=false, catalogReturnBroken=false;
+const route=async(a,b)=>{if(rawReturnBroken&&key(a)===key(dest)&&key(b)===key(C))return null;if(catalogReturnBroken&&key(a)===key(drop)&&key(b)===key(C))return null;if(broken&&key(a)===key(dest)&&key(b)===key(A))return {distanzaKm:0,durataMs:0};return table.get(key(a)+'>'+key(b))??null;};
 const records=[{veicolo_id:429,euro_km:.7,posti:7,maggiorazione_riempimento_percentuale:40},{veicolo_id:432,euro_km:1.3,posti:7,maggiorazione_riempimento_percentuale:20},{veicolo_id:407,euro_km:1.3,posti:30,maggiorazione_riempimento_percentuale:40}];
 const dr={mezzo:407,targa:'TEST',lat_base:C.lat,lon_base:C.lon,start:'2026-11-19 00:00:00+00',fine:'2026-11-19 23:59:00+00',giorni_esclusi:[],inattivita:[],posti_totali:30,raggio_km:100};
 const fakeDb={query:async(sql,params)=>{
@@ -50,7 +50,7 @@ const form={coord:origin,coordDest:dest,localitaOrigine:'Tiggiano',localitaDesti
 test('Search engine e formatter: Tiggiano Brindisi, privata + Standard Express Saver, nessun veicolo dedicato assegnato',async()=>{
  const q=await cercaSlotUltra(form,{prenotazioneCatalogo:true});const priv=q.find(x=>x.id==='priv_429'),standard=q.find(x=>x.classe==='STANDARD'&&x.tipo==='pop-bus'),express=q.find(x=>x.classe==='EXPRESS'),saver=q.find(x=>x.classe==='SAVER');
  assert.equal(priv.prezzo,194.81);assert.equal(standard.prezzo,39);assert.equal(standard.posti_necessari_break_even,8);
- assert.equal(express.prezzo,63);assert.equal(express.posti_necessari_break_even,3);assert.equal(saver.prezzo,15);assert.equal(saver.posti_necessari_break_even,21);
+ assert.equal(express.prezzo,63);assert.equal(express.posti_necessari_break_even,3);assert.equal(saver.prezzo,12);assert.equal(saver.posti_necessari_break_even,27);
  assert.deepEqual(saver.veicoli_pool_ids,[]);assert.equal(saver.veicolo_id,null);assert.match(saver.messaggio,/in formazione/);
  assert.equal(saver.confermata,false);assert.equal(saver.punti_da_confermare,true);
  assert.deepEqual(await verificaDomanda(fakeDb,[saver],async()=>{throw Error('No commercial dispatch') }),[[]]);
@@ -61,4 +61,23 @@ test('Search engine: route di ritorno privata fallita non crea preventivo sottos
 });
 test('Nessuna disponibilita Saver: non offre classe senza mezzo capiente',async()=>{
  noBus=true;try{const q=await cercaSlotUltra({...form,posti_richiesti:8},{prenotazioneCatalogo:true});assert.equal(q.length,0)}finally{noBus=false}
+});
+
+test('Saver: errore percorso destinazione grezza non esclude missione catalogo valida, e checkout revalida',async()=>{
+ rawReturnBroken=true;
+ try{
+  const q=await cercaSlotUltra(form,{prenotazioneCatalogo:true});
+  const saver=q.find(x=>x.classe==='SAVER');
+  assert.equal(saver.prezzo,12);
+  assert.equal(saver.posti_necessari_break_even,27);
+  assert.deepEqual(saver.veicoli_pool_ids,[]);
+  assert.deepEqual(await verificaDomanda(fakeDb,[saver],async()=>{throw Error('No commercial dispatch')}),[[]]);
+ }finally{rawReturnBroken=false}
+});
+test('Saver: missione catalogo con ritorno realmente fallito non quotabile',async()=>{
+ catalogReturnBroken=true;
+ try{
+  const q=await cercaSlotUltra(form,{prenotazioneCatalogo:true});
+  assert.equal(q.some(x=>x.classe==='SAVER'),false);
+ }finally{catalogReturnBroken=false}
 });

@@ -52,7 +52,7 @@ test('Costo intera missione: mezzo con tariffa/km maggiore puo vincere',async()=
 test('Classe e capienza: esclude mezzo insufficiente, Saver usa esclusivamente mezzo idoneo',async()=>{
  const pool={veicoli_pool_ids:[429,432,407,430],missioni_pool:{429:mission(1,1),432:mission(2,2),407:mission(57.314,39.588),430:mission(0,0)}};
  const q=await price(pool,'STANDARD',6);assert.equal(q.veicoloRiferimentoId,429);assert.deepEqual(q.veicoliPoolValidi.sort((a,b)=>a-b),[407,429]);
- const s=await price(pool,'SAVER');assert.equal(s.veicoloRiferimentoId,407);assert.equal(s.targetPasseggeri,21);assert.equal(Math.ceil(s.prezzo),15);
+ const s=await price(pool,'SAVER');assert.equal(s.veicoloRiferimentoId,407);assert.equal(s.targetPasseggeri,27);assert.equal(Math.ceil(s.prezzo),12);
  assert.equal(await price(pool,'EXPRESS',31),null);
 });
 test('Missione mancante, negativa o fallita: nessun fallback incrociato',async()=>{
@@ -100,7 +100,7 @@ test('Pool reale rilevato: costo minimo per passeggero, flotta dedicata distinta
  try{
   const classQuotes=await calcolaPrezziClassiPopbus({veicoli_pool_ids:records.map(x=>x.veicolo_id),missioni_pool:missions},1,104.809);
   assert.deepEqual(Object.keys(classQuotes),['SAVER','STANDARD','EXPRESS']);
-  for(const [classe,atteso,target,ref] of [['SAVER',16,21,407],['STANDARD',40,8,407],['EXPRESS',62,3,405]]){
+  for(const [classe,atteso,target,ref] of [['SAVER',12,27,407],['STANDARD',40,8,407],['EXPRESS',62,3,405]]){
     const q=classQuotes[classe];
     assert.equal(q.veicoloRiferimentoId,ref);assert.equal(Math.ceil(q.prezzo),atteso);assert.equal(q.targetPasseggeri,target);
     assert.ok(Math.ceil(q.prezzo)*target*.85>=q.costoMissione);
@@ -137,9 +137,9 @@ test('Eventi e A/R eventi: regola soglie precedente invariata',async()=>{
 });
 
 test('Soglie massime configurabili: default approvato, override ordinati, input invalidi sicuri',()=>{
- assert.deepEqual(getPopbusTargetCaps({}),{SAVER:21,STANDARD:8,EXPRESS:4});
+ assert.deepEqual(getPopbusTargetCaps({}),{SAVER:27,STANDARD:8,EXPRESS:4});
  assert.deepEqual(getPopbusTargetCaps({POPBUS_SAVER_MAX_TARGET:'18',POPBUS_STANDARD_MAX_TARGET:'6',POPBUS_EXPRESS_MAX_TARGET:'3'}),{SAVER:18,STANDARD:6,EXPRESS:3});
- for(const bad of [{POPBUS_EXPRESS_MAX_TARGET:'0'},{POPBUS_STANDARD_MAX_TARGET:'3'},{POPBUS_SAVER_MAX_TARGET:'abc'}])assert.deepEqual(getPopbusTargetCaps(bad),{SAVER:21,STANDARD:8,EXPRESS:4});
+ for(const bad of [{POPBUS_EXPRESS_MAX_TARGET:'0'},{POPBUS_STANDARD_MAX_TARGET:'3'},{POPBUS_SAVER_MAX_TARGET:'abc'}])assert.deepEqual(getPopbusTargetCaps(bad),{SAVER:27,STANDARD:8,EXPRESS:4});
 });
 test('Override applicato alla capienza fisica senza aggirare indice o costo',async()=>{
  const names=['POPBUS_SAVER_MAX_TARGET','POPBUS_STANDARD_MAX_TARGET','POPBUS_EXPRESS_MAX_TARGET'];
@@ -161,4 +161,18 @@ test('Anteprima di un altro veicolo o soglia incompatibile non annulla il tetto 
    if(shown)assert.equal(p.posti_in_formazione+p.posti_mancanti_stimati,4);
    else assert.equal(p.posti_mancanti_stimati,null);
  }
+});
+
+test('Snapshot Tiggiano Lecce: Saver 7 euro per 27, copertura integrale missione e commissione',async()=>{
+ const q=await calcolaPrezziClassiPopbus({veicoli_pool_ids:[407],missioni_pool:{407:mission(58.098,2.109)}},1,59.967);
+ const s=q.SAVER;
+ assert.equal(s.targetPasseggeri,27);
+ assert.equal(Math.ceil(s.prezzo),7);
+ assert.equal(s.costoMissione,156.23);
+ assert.equal(s.sogliaPercentuale,0.9);
+ assert.ok(7*27*.85>=s.costoMissione);
+ assert.ok(7*26*.85<s.costoMissione);
+ assert.ok(q.STANDARD.targetPasseggeri<=8);
+ assert.ok(q.EXPRESS.targetPasseggeri<=4);
+ console.log('LECCE_SNAPSHOT',Math.ceil(s.prezzo),s.targetPasseggeri,s.costoMissione);
 });

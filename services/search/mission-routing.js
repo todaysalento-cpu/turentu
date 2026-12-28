@@ -42,7 +42,7 @@ export async function vehicleMission({disp,origine,destinazione,partenza,tratta,
     if(from<now)return null;
     try{if(!(dedicated?turnoDomanda(disp,from,to):verificaTurnoVeicolo(disp,from,to)))return null;}catch{return null;}
   }
-  return {km_avvicinamento:approach.distanzaKm,km_riposizionamento:returning.distanzaKm,km_operativi:tratta.distanzaKm+approach.distanzaKm+returning.distanzaKm};
+  return {km_avvicinamento:approach.distanzaKm,km_riposizionamento:returning.distanzaKm,km_operativi:tratta.distanzaKm+approach.distanzaKm+returning.distanzaKm,from,to};
 }
 export async function poolMissions({entries,domandaIds=new Set(),origine,destinazione,partenza,tratta,immediata,route,now=Date.now()}){
   const all=await Promise.all(entries.map(async ([id,disp])=>[Number(id),await vehicleMission({disp,origine,destinazione,partenza,tratta,immediata,route,now,checkTurn:true,dedicated:domandaIds.has(Number(id))})]));

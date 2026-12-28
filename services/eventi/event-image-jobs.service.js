@@ -52,7 +52,7 @@ export async function createPublicationJob({
     c.evento_id,
 c.immagine_originale_url,
 c.stato,
-        s.download_abilitato,
+        s.download_abilitato,s.pubblicazione_automatica,s.dominio,
         s.licenza AS licenza_fonte,
         s.verificato_il,
         e.stato AS stato_evento,
@@ -85,10 +85,12 @@ c.stato,
         motivo = 'Evento gia provvisto di copertina';
       } else if (
         !row.download_abilitato ||
-        !row.licenza_fonte ||
+        !row.licenza_fonte?.trim() ||
         !row.verificato_il
       ) {
-        motivo = 'Fonte non autorizzata';
+        motivo = 'Verifica download, licenza e diritti della fonte';
+      } else if (!row.pubblicazione_automatica) {
+        motivo = 'Pubblicazione automatica disattivata per '+row.dominio;
       } else if (eventIds.has(String(row.evento_id))) {
         motivo = 'Altra candidata selezionata per lo stesso evento';
       }

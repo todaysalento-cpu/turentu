@@ -27,7 +27,7 @@ export function importaTaccoDiBacco(db, anteprima, opzioni) {
     return importaEventiFonte(db,anteprima,SORGENTE,opzioni);
 }
 
-export async function importaEventiFonte(db, anteprima, sorgente, {applica=false, authorize=null}={}) {
+export async function importaEventiFonte(db, anteprima, sorgente, {applica=false, authorize=null,onDuplicate=null}={}) {
     const riepilogo = {inseribili:0, inseriti:0, gia_importati:0, possibili_duplicati:0,
         gia_iniziati:0, categorie_aggiornate:0, da_verificare:(anteprima.schede_da_verificare??[]).length, esiti:[]};
     const client = typeof db.connect === 'function' && typeof db.release !== 'function' && typeof db.totalCount === 'number' ? await db.connect() : db;
@@ -37,7 +37,7 @@ export async function importaEventiFonte(db, anteprima, sorgente, {applica=false
         if (authorize) await authorize(client);
         await client.query('LOCK TABLE public.eventi, public.eventi_sorgenti_esterne IN SHARE ROW EXCLUSIVE MODE');
         for (const candidato of anteprima.candidati) {
-            const risultato = await importaCandidato(client,candidato,sorgente);
+            const risultato = await importaCandidato(client,candidato,sorgente,{onDuplicate});
             const esito = typeof risultato === 'string' ? risultato : risultato.esito;
             riepilogo[esito]++;
             riepilogo.esiti.push({ref:candidato.ref, titolo:candidato.titolo, esito, evento_id:applica && typeof risultato === 'object' && risultato.evento_id != null ? String(risultato.evento_id) : null});
@@ -120,7 +120,7 @@ export async function importaEventiFonte(db, anteprima, sorgente, {applica=false
     return riepilogo;
 }
 
-async function importaCandidato(db, candidato, sorgente) {
+export async function importaCandidato(db, candidato, sorgente,options={}) {
     if (!candidatoImportabile(candidato) || (sorgente===SORGENTE && candidato.esito!=='CANDIDATO')) return 'da_verificare';
     let inizio;
     try {
@@ -147,13 +147,8 @@ async function importaCandidato(db, candidato, sorgente) {
         return {esito:'gia_importati',evento_id:giaImportato.evento_id};
     }
     const titolo = titoloEvento(candidato);
-    const {rows:eventi} = await db.query(
-        "SELECT titolo, citta, data_inizio FROM public.eventi WHERE (data_inizio AT TIME ZONE 'Europe/Rome')::date=$1::date",
-        [candidato.giorno]
-    );
-    if (eventi.some(evento=>chiave(evento.citta??'')===chiave(candidato.comune) &&
-        chiave(titoloEvento({titolo:evento.titolo??'',comune:candidato.comune}))===chiave(titolo) &&
-        Math.floor(Date.parse(evento.data_inizio)/60000)===Math.floor(Date.parse(inizio)/60000))) {
+    if (!options.separate && (await duplicateMatches(db,candidato,inizio)).length) {
+        if(options.onDuplicate)await options.onDuplicate(db,candidato,riferimento);
         return 'possibili_duplicati';
     }
     const {rows:[evento]} = await db.query(`
@@ -168,4 +163,16 @@ async function importaCandidato(db, candidato, sorgente) {
         VALUES ($1,$2,$3)
     `,[evento.id,sorgente,riferimento]);
     return {esito:'inseribili',evento_id:evento.id};
+}
+
+export async function duplicateMatches(db,candidato,inizio=candidato.inizio){
+    const titolo=titoloEvento(candidato);
+    const {rows:eventi} = await db.query(
+        "SELECT id::text AS id,titolo, citta, data_inizio,luogo_nome,categoria,categoria_bloccata,stato FROM public.eventi WHERE (data_inizio AT TIME ZONE 'Europe/Rome')::date=$1::date",
+        [candidato.giorno]
+    );
+    return eventi.filter(evento=>chiave(evento.citta??'')===chiave(candidato.comune) &&
+        chiave(titoloEvento({titolo:evento.titolo??'',comune:candidato.comune}))===chiave(titolo) &&
+        Math.floor(Date.parse(evento.data_inizio)/60000)===Math.floor(Date.parse(inizio)/60000));
+
 }

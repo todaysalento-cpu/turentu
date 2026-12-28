@@ -475,12 +475,10 @@ router.patch('/sources/:id', handle(async (req, res) => {
     });
   }
 
-  // Pubblicazione automatica non ancora disponibile.
-  if (pubblicazione_automatica) {
-    return res.status(409).json({
-      success: false,
-      error: 'Pubblicazione automatica non ancora disponibile'
-    });
+  if (pubblicazione_automatica && (!download_abilitato || !diritti_verificati ||
+      !licenza?.trim() || !condizioni_utilizzo?.trim() || [licenza,condizioni_utilizzo].some(v=>/^([das]{5,}|ds)$/i.test(v.trim())) ||
+      req.body.conferma_pubblicazione!==true)) {
+    return res.status(400).json({success:false,error:'Verifica licenza, condizioni e consenso alla pubblicazione automatica'});
   }
 
   const { rows } = await pool.query(`

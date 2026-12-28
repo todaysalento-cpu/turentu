@@ -1,3 +1,4 @@
+import {recordDuplicate} from '../services/eventi/event-duplicate-review.service.js';
 import { registerDiscoveredApiProfiles } from '../services/eventi/event-api-profile-registration.service.js';
 import { pool } from '../db/db.js';
 import { extractEventSource } from '../services/eventi/event-extraction-orchestrator.service.js';
@@ -106,14 +107,18 @@ export async function runEventExtractionCycle({ db = pool, env = process.env,
                 if (!check.rowCount) throw Error('API_AUTHORIZATION_CHANGED');
             }
         };
-        const summary = apply && candidates.size ? await importer(client,{candidati:[...candidates.values()]},'web-discovery',{applica:true,authorize}) : null;
+        const summary = apply && candidates.size ? await importer(client,{candidati:[...candidates.values()]},'web-discovery',{applica:true,authorize,
+            onDuplicate:(tx,c,ref)=>recordDuplicate(tx,source,result,c,ref)}) : null;
         const partialReason = eventLimitReached ? (progressive?'QUEUE_PENDING':'EVENT_LIMIT') : partial ? 'INCOMPLETE' : null;
+        const totals={...(saved?.review_totals??{from:offset+1})};
+        for(const [key,value] of Object.entries({eligible:candidates.size,imported:summary?.inseriti,possible:summary?.possibili_duplicati,already:summary?.gia_importati,updated:summary?.categorie_aggiornate,review}))
+            totals[key]=(totals[key]??0)+(value??0);
         if (progressive) await client.query('BEGIN');
         try {
-        if (progressive && eventLimitReached) await client.query('UPDATE public.event_extraction_queue SET cursor_pos=$2 WHERE source_id=$1',[source.id,end]);
+        if (progressive && eventLimitReached) await client.query('UPDATE public.event_extraction_queue SET cursor_pos=$2,review_totals=$3::jsonb WHERE source_id=$1',[source.id,end,JSON.stringify(totals)]);
         else if (progressive && saved) await client.query('DELETE FROM public.event_extraction_queue WHERE source_id=$1',[source.id]);
         await finish(partialReason?'partial':'completed',partialReason?300000:interval,{
-            batch:{first:all.length?offset+1:0,last:end,remaining:all.length-end,
+            totals,batch:{first:all.length?offset+1:0,last:end,remaining:all.length-end,
                 repeated:end-offset-review-candidates.size,started,incomplete:review-started,missing,
                 updated:summary?.categorie_aggiornate??0,already:summary?.gia_importati??0,possible:summary?.possibili_duplicati??0,
                 late:summary?.gia_iniziati??0,unreadable:(result.pagine??[]).filter(p=>p.leggibile===false).length},

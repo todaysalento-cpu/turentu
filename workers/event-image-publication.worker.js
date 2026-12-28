@@ -139,7 +139,9 @@ async function processItem(client, item) {
       client,
       item,
       'error',
-      'Fonte non autorizzata al download o alla pubblicazione automatica'
+      !candidate.download_abilitato?'Download disattivato per la fonte':
+      !candidate.pubblicazione_automatica?'Pubblicazione automatica disattivata per la fonte':
+      'Licenza o verifica della fonte mancante'
     );
   }
 

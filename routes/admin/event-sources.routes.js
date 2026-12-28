@@ -1,3 +1,4 @@
+import {reviewRoutes} from '../../services/eventi/event-duplicate-review.service.js';
 import { createEventApiProfilesRouter } from './event-api-profiles.routes.js';
 import {createHash,createHmac} from 'node:crypto';
 import jwt from 'jsonwebtoken';
@@ -286,7 +287,8 @@ router.post('/importa/:fonte',async (req,res,next)=>{
 const scheduleId=v=>typeof v==='string' && /^[1-9][0-9]{0,18}$/.test(v) && BigInt(v)<=9223372036854775807n;
 const scheduleHandler=fn=>async(req,res,next)=>{res.set('Cache-Control','private, no-store');try{await fn(req,res);}catch(e){next(e);}};
 router.get('/schedule',scheduleHandler(async(req,res)=>{
-    const {rows}=await pool.query(`SELECT s.id::text AS source_id,s.nome,s.dominio,s.estrazione_eventi_abilitata AS estrazione_eventi_abilitata,COALESCE(cardinality(s.pagine_anteprima_eventi),0) AS pages,COALESCE(q.enabled,false) AS enabled,COALESCE(q.status,'disabled') AS status,q.next_run_at,q.last_started_at,q.last_completed_at,q.last_success_at,q.total_runs,q.total_imported,q.consecutive_failures,q.frequency_hours,q.last_result FROM public.event_image_sources s LEFT JOIN public.event_extraction_schedule q ON q.source_id=s.id ORDER BY s.nome,s.id`);
+    const {rows}=await pool.query(`SELECT s.id::text AS source_id,s.nome,s.dominio,s.estrazione_eventi_abilitata AS estrazione_eventi_abilitata,COALESCE(cardinality(s.pagine_anteprima_eventi),0) AS pages,COALESCE(q.enabled,false) AS enabled,COALESCE(q.status,'disabled') AS status,q.next_run_at,q.last_started_at,q.last_completed_at,q.last_success_at,q.total_runs,q.total_imported,q.consecutive_failures,q.frequency_hours,q.last_result,
+ (SELECT count(*)::int FROM public.event_duplicate_review d WHERE d.source_id=s.id AND d.decision IS NULL AND (d.candidate->>'inizio')::timestamptz>now()) AS pending_duplicates FROM public.event_image_sources s LEFT JOIN public.event_extraction_schedule q ON q.source_id=s.id ORDER BY s.nome,s.id`);
     res.json({fonti:rows,workerEnabled:process.env.EVENT_EXTRACTION_WORKER_ENABLED==='true',autoImportEnabled:process.env.EVENT_EXTRACTION_AUTO_IMPORT_ENABLED==='true'});
 }));
 router.get('/schedule/stats',scheduleHandler(async(req,res)=>{
@@ -324,4 +326,5 @@ router.get('/schedule/:id/history',scheduleHandler(async(req,res)=>{
     res.json({runs:rows[0]?.recent_runs??[]});
 }));
 
+reviewRoutes(router,pool,scheduleHandler,scheduleId);
 export default router;

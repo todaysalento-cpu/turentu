@@ -10,6 +10,7 @@ const db={query:async(sql,params)=>{
  if(sql.includes('DISTINCT ON (t.veicolo_id)'))return {rows:records.filter(v=>params[0].includes(v.veicolo_id))};
  if(sql.includes('SELECT COALESCE(posti_totali'))return {rows:[{capacita:records.find(x=>x.veicolo_id===params[0])?.posti??0}]};
  if(sql.includes('FROM tariffe t')&&sql.includes('t.veicolo_id = $1')){const v=records.find(x=>x.veicolo_id===params[0]);return {rows:v?[{...v,posti_totali:v.posti,prezzo_passeggero:0}]:[]};}
+ if(sql.includes('FROM direttrici_virtuali'))return {rows:[{tipo_servizio:'SAVER',veicolo_id:407}]};
  if(sql.includes('raccolta_idonei'))return {rows:[]};
  throw Error('Unexpected SQL '+sql.slice(0,100));
 }};
@@ -131,9 +132,14 @@ test('Pool impossibile: non inventa un terzo livello o prezzi',()=>{
  const one=selezionaClassiPopbus({SAVER:[v(1,1,20)],STANDARD:[v(2,1,15)],EXPRESS:[v(3,1,16)]});
  assert.deepEqual(Object.keys(one),['STANDARD']);
 });
-test('Eventi e A/R eventi: regola soglie precedente invariata',async()=>{
+test('Eventi: stessi tetti e ordine delle classi per singola missione, nessun accorpamento A/R',async()=>{
  const q=await calcolaPrezziClassiPopbus({evento_id:119,veicoli_pool_ids:[407],missioni_pool:{407:mission(58.098,44.543)}},1,104.809);
- assert.deepEqual(Object.values(q).map(x=>[Math.ceil(x.prezzo),x.targetPasseggeri]),[[11,30],[11,30],[14,24]]);
+ assert.deepEqual(Object.values(q).map(x=>[Math.ceil(x.prezzo),x.targetPasseggeri]),[[12,27],[40,8],[80,4]]);
+ for(const a of Object.values(q))assert.ok(Math.ceil(a.prezzo)*a.targetPasseggeri*.85>=a.costoMissione);
+});
+test('Servizi storici con direttrice conservano il modello preesistente',async()=>{
+ const q=await price({direttrice_id:1,veicoli_pool_ids:[407],missioni_pool:{407:mission(58.098,44.543)}},'SAVER');
+ assert.equal(Math.ceil(q.prezzo),11);assert.equal(q.targetPasseggeri,30);
 });
 
 test('Soglie massime configurabili: default approvato, override ordinati, input invalidi sicuri',()=>{
@@ -175,4 +181,15 @@ test('Snapshot Tiggiano Lecce: Saver 7 euro per 27, copertura integrale missione
  assert.ok(q.STANDARD.targetPasseggeri<=8);
  assert.ok(q.EXPRESS.targetPasseggeri<=4);
  console.log('LECCE_SNAPSHOT',Math.ceil(s.prezzo),s.targetPasseggeri,s.costoMissione);
+});
+
+test('Lecce Parma: missioni reali dello stesso mezzo, andata e ritorno quotati e coperti separatamente',async()=>{
+ const out=await calcolaPrezziClassiPopbus({evento_id:119,evento_tratta:'andata',veicoli_pool_ids:[407],missioni_pool:{407:mission(57.314,4.193)}},1,60.595);
+ const back=await calcolaPrezziClassiPopbus({evento_id:119,evento_tratta:'ritorno',veicoli_pool_ids:[407],missioni_pool:{407:mission(5.873,57.238)}},1,61.346);
+ assert.deepEqual(Object.values(out).map(x=>[Math.ceil(x.prezzo),x.targetPasseggeri]),[[7,27],[24,8],[47,4]]);
+ assert.deepEqual(Object.values(back).map(x=>[Math.ceil(x.prezzo),x.targetPasseggeri]),[[8,27],[24,8],[48,4]]);
+ for(const [leg,q] of [['andata',out],['ritorno',back]])for(const [classe,a] of Object.entries(q)){
+  assert.ok(Math.ceil(a.prezzo)*a.targetPasseggeri*.85>=a.costoMissione);
+  console.log('EVENT_SNAPSHOT',leg,classe,Math.ceil(a.prezzo),a.targetPasseggeri,a.costoMissione);
+ }
 });

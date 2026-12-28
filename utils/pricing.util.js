@@ -321,7 +321,7 @@ function configForClass(classe){
     const c=classe==='SAVER'||classe==='EXPRESS'?classe:'STANDARD';
     return {...base,physicalRate:c==='SAVER'?0.90:base.soglia,maxTarget:getPopbusTargetCaps()[c]};
 }
-const physicalThresholds = corsa => corsa?.missioni_pool !== undefined && corsa?.evento_id == null && !corsa?.direttrice_id;
+const physicalThresholds = corsa => corsa?.missioni_pool !== undefined && !corsa?.direttrice_id;
 const displayFare = v => Math.max(1, Math.ceil(v.lordo));
 const candidateOrder = (a,b) => displayFare(a)-displayFare(b) || a.target-b.target || a.lordo-b.lordo || a.costo-b.costo || a.id-b.id;
 const eligibleClass = (pool, config) => pool.filter(v=>v.euro_km>0 && v.indice>=config.minIndice && v.indice<=config.maxIndice);
@@ -336,8 +336,8 @@ function poolCandidates(poolFiltrato,config,corsa,postiUtente,kmUtente,avvicinam
         const km=kmUtente+m.km_avvicinamento+m.km_riposizionamento;
         const costo=v.euro_km*km;
         if(!(km>0)||!Number.isFinite(km)||!(costo>0)||!Number.isFinite(costo))return [];
-        // For each new normal ride quote, use the actual single-leg seat
-        // supply. Event/legacy A/R policy remains untouched.
+        // Each new ride quote, including events, uses the actual capacity
+        // and full cost of this leg. Legacy scheduled services remain untouched.
         const postiMissione=physicalThresholds(corsa)?v.posti:v.posti*2;
         const cap=physicalThresholds(corsa)?config.maxTarget:v.posti;
         const rate=physicalThresholds(corsa)?config.physicalRate:config.soglia;

@@ -1,3 +1,4 @@
+// EVENT_VISIBILITY_FILTER_V1
 import {
   COVER_QUALITY_VERSION
 } from '../services/eventi/event-cover-quality.service.js';
@@ -80,7 +81,7 @@ router.get('/search', async (req, res) => {
               )
             ) AS distanza_km
           FROM public.eventi
-          WHERE stato = 'approvato' AND lat IS NOT NULL AND lng IS NOT NULL
+          WHERE stato = 'approvato' AND lat IS NOT NULL AND lng IS NOT NULL AND NULLIF(BTRIM(luogo_nome), '') IS NOT NULL AND lat BETWEEN -90 AND 90 AND lng BETWEEN -180 AND 180 AND NOT (lat = 0 AND lng = 0)
         ) sub
         WHERE distanza_km <= $${paramIndex}
       `;
@@ -94,7 +95,7 @@ router.get('/search', async (req, res) => {
           luogo_nome, indirizzo, citta, lat, lng, creato_da, created_at, immagine_url,
           0 AS distanza_km
         FROM public.eventi
-        WHERE stato = 'approvato'
+        WHERE stato = 'approvato' AND NULLIF(BTRIM(luogo_nome), '') IS NOT NULL AND lat BETWEEN -90 AND 90 AND lng BETWEEN -180 AND 180 AND NOT (lat = 0 AND lng = 0)
       `;
     }
 
@@ -764,7 +765,7 @@ router.get('/sitemap', async (req, res) => {
         AND COALESCE(data_fine, data_inizio) > NOW()
         AND data_inizio IS NOT NULL
         AND btrim(titolo) <> '' AND btrim(citta) <> '' AND btrim(luogo_nome) <> ''
-        AND lat BETWEEN -90 AND 90 AND lng BETWEEN -180 AND 180
+        AND lat BETWEEN -90 AND 90 AND lng BETWEEN -180 AND 180 AND NOT (lat = 0 AND lng = 0)
         AND (6371 * acos(LEAST(1, GREATEST(-1,
           cos(radians(40.35)) * cos(radians(lat)) * cos(radians(lng) - radians(18.17))
           + sin(radians(40.35)) * sin(radians(lat))
@@ -795,7 +796,7 @@ router.get('/:id', async (req, res) => {
     const { rows: [evento] } = await pool.query(
       `SELECT id, titolo, categoria, categoria_originale, categoria_normalizzata, sottocategoria_normalizzata, descrizione, data_inizio, data_fine,
               luogo_nome, indirizzo, citta, lat, lng, immagine_url
-       FROM public.eventi WHERE id = $1::bigint AND stato='approvato'`,
+       FROM public.eventi WHERE id = $1::bigint AND stato='approvato' AND NULLIF(BTRIM(luogo_nome), '') IS NOT NULL AND lat BETWEEN -90 AND 90 AND lng BETWEEN -180 AND 180 AND NOT (lat = 0 AND lng = 0)`,
       [id],
     );
     if (!evento) {

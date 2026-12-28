@@ -18,12 +18,14 @@ export async function runEventExtractionCycle({ db = pool, env = process.env,
     running = true;
     let client, locked = false, releaseError, source;
     const progressive = env.EVENT_EXTRACTION_PROGRESSIVE_ENABLED === 'true';
-    const interval = bounded(env.EVENT_EXTRACTION_SOURCE_INTERVAL_MS,21600000,300000,604800000);
+    let interval = bounded(env.EVENT_EXTRACTION_SOURCE_INTERVAL_MS,21600000,300000,604800000);
     const maxEvents = bounded(env.EVENT_EXTRACTION_MAX_EVENTS,100,1,100);
     async function finish(status, delay, result, failed = false) {
         await client.query(`UPDATE public.event_extraction_schedule SET
             status=CASE WHEN enabled THEN $2 ELSE 'disabled' END, next_run_at=NOW()+$3::bigint*INTERVAL '1 millisecond',
             last_completed_at=NOW(), updated_at=NOW(), last_result=$4::jsonb,
+            recent_runs=jsonb_build_array(jsonb_build_object('at',NOW(),'status',$2::text,'result',$4::jsonb - 'specificDiagnostics')) ||
+                CASE WHEN jsonb_array_length(recent_runs)>=20 THEN recent_runs - 19 ELSE recent_runs END,
             consecutive_failures=CASE WHEN $5 THEN LEAST(consecutive_failures+1,1000) ELSE 0 END,
             last_success_at=CASE WHEN $2='completed' THEN NOW() ELSE last_success_at END,
             total_imported=total_imported+$6
@@ -36,11 +38,12 @@ export async function runEventExtractionCycle({ db = pool, env = process.env,
         // A running row can be recovered only while holding the global worker lock.
         await client.query(`UPDATE public.event_extraction_schedule SET status=CASE WHEN enabled THEN 'error' ELSE 'disabled' END,
             next_run_at=NOW(),updated_at=NOW() WHERE status='running'`);
-        source = (await client.query(`SELECT s.id,s.dominio,s.pagine_anteprima_eventi,q.consecutive_failures
+        source = (await client.query(`SELECT s.id,s.dominio,s.pagine_anteprima_eventi,q.consecutive_failures,q.frequency_hours
             FROM public.event_extraction_schedule q JOIN public.event_image_sources s ON s.id=q.source_id
             WHERE q.enabled IS TRUE AND s.estrazione_eventi_abilitata IS TRUE AND q.next_run_at<=NOW()
             AND cardinality(s.pagine_anteprima_eventi)>0 ORDER BY q.next_run_at,s.id LIMIT 1`)).rows[0];
         if (!source) return;
+        if(source.frequency_hours) interval=source.frequency_hours*3600000;
         await client.query(`UPDATE public.event_extraction_schedule SET status='running',
             last_started_at=NOW(),total_runs=total_runs+1,updated_at=NOW() WHERE source_id=$1`,[source.id]);
         let saved = progressive ? (await client.query('SELECT * FROM public.event_extraction_queue WHERE source_id=$1',[source.id])).rows[0] : null;
@@ -66,11 +69,15 @@ export async function runEventExtractionCycle({ db = pool, env = process.env,
         const end = Math.min(offset+maxEvents,all.length);
         const eventLimitReached = all.length > end;
         const candidates = new Map();
-        let review=0;
+        let review=0, started=0;
+        const missing={comune:0,sede:0,orario:0};
         const reviewItems = [...(result.specificReview??[])].slice(0,100);
         for (const event of all.slice(offset,end)) {
             const { candidato, mancanti } = preparaEventoDiscovery(event);
-            if (!candidato) { review++; if(event.specificRef && !mancanti.includes('evento già iniziato')) reviewItems.push({ref:event.specificRef,titolo:event.titolo,url:event.url,comune:event.comune,sede:event.sede,data:event.data,motivo:mancanti.join(', ')}); continue; }
+            if (!candidato) {
+                if(mancanti.some(x=>x.endsWith('iniziato'))) started++;
+                else for(const key of Object.keys(missing)) if(mancanti.includes(key)) missing[key]++;
+                review++; if(event.specificRef && !mancanti.includes('evento già iniziato')) reviewItems.push({ref:event.specificRef,titolo:event.titolo,url:event.url,comune:event.comune,sede:event.sede,data:event.data,motivo:mancanti.join(', ')}); continue; }
             candidates.set(candidato.ref,{...candidato,esito:'CANDIDATO',
                 imageCandidates:event.imageCandidates,fonte_estrazione:event.fonti_estrazione?.includes('API')?'API':event.fonte_estrazione});
         }
@@ -106,6 +113,10 @@ export async function runEventExtractionCycle({ db = pool, env = process.env,
         if (progressive && eventLimitReached) await client.query('UPDATE public.event_extraction_queue SET cursor_pos=$2 WHERE source_id=$1',[source.id,end]);
         else if (progressive && saved) await client.query('DELETE FROM public.event_extraction_queue WHERE source_id=$1',[source.id]);
         await finish(partialReason?'partial':'completed',partialReason?300000:interval,{
+            batch:{first:all.length?offset+1:0,last:end,remaining:all.length-end,
+                repeated:end-offset-review-candidates.size,started,incomplete:review-started,missing,
+                updated:summary?.categorie_aggiornate??0,already:summary?.gia_importati??0,possible:summary?.possibili_duplicati??0,
+                late:summary?.gia_iniziati??0,unreadable:(result.pagine??[]).filter(p=>p.leggibile===false).length},
             reason:partialReason,found:(result.schede??[]).length,eligible:candidates.size,review,imported:summary?.inseriti??0,
             progress:progressive?{processed:end,total:all.length,remaining:all.length-end}:undefined,
             specificDiagnostics:result.specificDiagnostics??null,dryRun:!apply,coverErrors:summary?.copertine_api?.errori??0
@@ -137,3 +148,4 @@ export function stopEventExtractionWorker() {
     if (timer) clearInterval(timer);
     timer=undefined;
 }
+

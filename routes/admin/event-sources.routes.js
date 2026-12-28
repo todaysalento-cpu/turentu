@@ -286,7 +286,7 @@ router.post('/importa/:fonte',async (req,res,next)=>{
 const scheduleId=v=>typeof v==='string' && /^[1-9][0-9]{0,18}$/.test(v) && BigInt(v)<=9223372036854775807n;
 const scheduleHandler=fn=>async(req,res,next)=>{res.set('Cache-Control','private, no-store');try{await fn(req,res);}catch(e){next(e);}};
 router.get('/schedule',scheduleHandler(async(req,res)=>{
-    const {rows}=await pool.query(`SELECT s.id::text AS source_id,s.nome,s.dominio,s.estrazione_eventi_abilitata AS estrazione_eventi_abilitata,COALESCE(cardinality(s.pagine_anteprima_eventi),0) AS pages,COALESCE(q.enabled,false) AS enabled,COALESCE(q.status,'disabled') AS status,q.next_run_at,q.last_started_at,q.last_completed_at,q.last_success_at,q.total_runs,q.total_imported,q.consecutive_failures,q.last_result FROM public.event_image_sources s LEFT JOIN public.event_extraction_schedule q ON q.source_id=s.id ORDER BY s.nome,s.id`);
+    const {rows}=await pool.query(`SELECT s.id::text AS source_id,s.nome,s.dominio,s.estrazione_eventi_abilitata AS estrazione_eventi_abilitata,COALESCE(cardinality(s.pagine_anteprima_eventi),0) AS pages,COALESCE(q.enabled,false) AS enabled,COALESCE(q.status,'disabled') AS status,q.next_run_at,q.last_started_at,q.last_completed_at,q.last_success_at,q.total_runs,q.total_imported,q.consecutive_failures,q.frequency_hours,q.last_result FROM public.event_image_sources s LEFT JOIN public.event_extraction_schedule q ON q.source_id=s.id ORDER BY s.nome,s.id`);
     res.json({fonti:rows,workerEnabled:process.env.EVENT_EXTRACTION_WORKER_ENABLED==='true',autoImportEnabled:process.env.EVENT_EXTRACTION_AUTO_IMPORT_ENABLED==='true'});
 }));
 router.get('/schedule/stats',scheduleHandler(async(req,res)=>{
@@ -308,4 +308,20 @@ router.post('/schedule/:id/run',scheduleHandler(async(req,res)=>{
     const {rows}=await pool.query(`UPDATE public.event_extraction_schedule q SET next_run_at=NOW(),status='pending',updated_at=NOW() FROM public.event_image_sources s WHERE q.source_id=$1 AND s.id=q.source_id AND q.enabled AND s.estrazione_eventi_abilitata IS TRUE AND cardinality(s.pagine_anteprima_eventi)>0 AND q.status NOT IN ('running','rate_limited') RETURNING q.source_id::text,q.next_run_at`,[req.params.id]);
     if(!rows.length)return res.status(409).json({message:'Source disabled, running or rate limited'});res.status(202).json(rows[0]);
 }));
+router.patch('/schedule/:id/frequency',scheduleHandler(async(req,res)=>{
+    const hours=req.body?.hours;
+    if(!scheduleId(req.params.id)||![null,1,3,6,12,24,48,168].includes(hours))
+        return res.status(400).json({message:'Frequenza non valida'});
+    const {rows}=await pool.query(`UPDATE public.event_extraction_schedule
+      SET frequency_hours=$2,updated_at=NOW()
+      WHERE source_id=$1 AND status <> 'running' RETURNING frequency_hours`,[req.params.id,hours]);
+    if(!rows.length)return res.status(409).json({message:'Programmazione assente o in corso'});
+    res.json(rows[0]);
+}));
+router.get('/schedule/:id/history',scheduleHandler(async(req,res)=>{
+    if(!scheduleId(req.params.id))return res.sendStatus(400);
+    const {rows}=await pool.query('SELECT recent_runs FROM public.event_extraction_schedule WHERE source_id=$1',[req.params.id]);
+    res.json({runs:rows[0]?.recent_runs??[]});
+}));
+
 export default router;

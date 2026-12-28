@@ -25,17 +25,23 @@ redis.call('DEL',KEYS[2])
 redis.call('HINCRBY',KEYS[1],'used',-amount)
 return 1`;
 import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 export function createGeoBudget({
   redisClient,
   dailyLimit = Number(process.env.GEOAPIFY_DAILY_CREDIT_LIMIT ?? 2500),
   rateLimit = Number(process.env.GEOAPIFY_REQUESTS_PER_SECOND ?? 4),
   prefix = 'turentu:{geoapify}:v1',
+  routeRateRetries = 0,
+  routeRateWaitMs = 1100,
+  wait = (ms, signal) => sleep(ms, undefined, {signal}),
 } = {}) {
   if (
     !Number.isSafeInteger(dailyLimit) ||
     dailyLimit < 1 ||
     !Number.isSafeInteger(rateLimit) ||
-    rateLimit < 1
+    rateLimit < 1 ||
+    !Number.isSafeInteger(routeRateRetries) || routeRateRetries < 0 || routeRateRetries > 3 ||
+    !Number.isSafeInteger(routeRateWaitMs) || routeRateWaitMs < 1000 || routeRateWaitMs > 2000
   )
     throw Error('GEO_BUDGET_INVALID_CONFIG');
   const pending = new WeakMap();
@@ -63,16 +69,20 @@ export function createGeoBudget({
         ? prefix+':hold:'+randomUUID() : null;
       const credits = operation === 'route' ? 10 : 1;
       try {
-        const result = await redisClient.eval(LUA, {
-          keys: [prefix + ':daily', prefix + ':rate', ...(token ? [token] : [])],
-          arguments: [
-            String(credits),
-            String(dailyLimit),
-            String(rateLimit),
-            randomUUID(),
-          ],
-        });
-        signal?.throwIfAborted();
+        let result;
+        // A rolling one-second rate refusal is not a daily quota refusal.
+        // Wait for a slot and reserve atomically again, with a fixed retry cap.
+        // No credits or provider requests are consumed by a denied reservation.
+        for (let attempt=0;;attempt++) {
+          signal?.throwIfAborted();
+          result = await redisClient.eval(LUA, {
+            keys: [prefix + ':daily', prefix + ':rate', ...(token ? [token] : [])],
+            arguments: [String(credits), String(dailyLimit), String(rateLimit), randomUUID()],
+          });
+          signal?.throwIfAborted();
+          if (Number(result) !== -2 || operation !== 'route' || attempt >= routeRateRetries) break;
+          await wait(routeRateWaitMs, signal);
+        }
         if (Number(result) !== 1) {
           const reason = Number(result) === -1 ? 'DAILY_LIMIT' :
             Number(result) === -2 ? 'RATE_LIMIT' : 'RESERVATION_DENIED';

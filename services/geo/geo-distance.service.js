@@ -35,6 +35,9 @@ export function createDistanceGeo({
       redisClient,
       dailyLimit: Number(env.GEOAPIFY_DAILY_CREDIT_LIMIT ?? 2500),
       rateLimit: Number(env.GEOAPIFY_REQUESTS_PER_SECOND ?? 4),
+      // Bounded wait on the internal per-second limit only; never retry the daily quota.
+      routeRateRetries: 2,
+      routeRateWaitMs: 1100,
     }); } catch (error) {
       console.warn('[GEO] INVALID_BUDGET_CONFIG');
       throw error;

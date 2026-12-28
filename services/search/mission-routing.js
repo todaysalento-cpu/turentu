@@ -17,7 +17,15 @@ export function createMissionRouting(route,{parallel=4}={}){
     if(same(a,b))return Promise.resolve({distanzaKm:0,durataMs:0});
     const key=[a.lat,a.lon,b.lat,b.lon].join(',');
     if(!cache.has(key)){cache.set(key,new Promise(resolve=>{
-      queue.push(async()=>{try{const r=await route(a,b);resolve(Number.isFinite(r?.distanzaKm)&&r.distanzaKm>0&&Number.isFinite(r?.durataMs)&&r.durataMs>0?{distanzaKm:r.distanzaKm,durataMs:r.durataMs}:null)}catch{resolve(null)}});pump();
+      queue.push(async()=>{
+        try{
+          const r=await route(a,b);
+          if(Number.isFinite(r?.distanzaKm)&&r.distanzaKm>0&&Number.isFinite(r?.durataMs)&&r.durataMs>0) return resolve({distanzaKm:r.distanzaKm,durataMs:r.durataMs});
+          const code=typeof r?.code==='string'&&/^(GEOAPIFY|GEO|GOOGLE)_[A-Z0-9_]{1,48}$/.test(r.code)?r.code:'NO_ROUTE';
+          console.warn('[MISSION ROUTE] UNAVAILABLE',code);
+          resolve(null);
+        }catch{console.warn('[MISSION ROUTE] UNAVAILABLE','ROUTING_ERROR');resolve(null);}
+      });pump();
     }));}
     return cache.get(key);
   };

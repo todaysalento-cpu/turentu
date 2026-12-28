@@ -69,3 +69,26 @@ test('standard drive settles once, distance thresholds and invalid responses',as
   }
  }
 });
+test('route on rate refusal waits, retries reservation and settles just once',async()=>{
+ const calls=[], waits=[],input={};
+ const b=createGeoBudget({routeRateRetries:2,routeRateWaitMs:1100,
+   wait:async ms=>waits.push(ms),redisClient:{isReady:true,eval:async(lua,args)=>{calls.push(args);return calls.length===1?-2:1;}}});
+ assert.equal(await b.authorizeFallback('route',input),true);
+ assert.deepEqual(waits,[1100]);assert.equal(calls.length,2);
+ assert.equal(calls[0].keys[2],calls[1].keys[2]);
+ await b.settleDrive(input,104809);assert.equal(calls.length,3);assert.equal(calls[2].arguments[0],'9');
+});
+test('daily refusal and nonroute never wait; route rate retry is bounded',async()=>{
+ for(const [operation,answer,expectedCalls,expectedWaits] of [['route',-1,1,0],['geocode',-2,1,0],['route',-2,3,2],['route',0,1,0]]){
+   let count=0,waits=0;
+   const b=createGeoBudget({routeRateRetries:2,wait:async()=>{waits++},redisClient:{isReady:true,eval:async()=>{count++;return answer;}}});
+   assert.equal(await b.authorizeFallback(operation,{}),false);
+   assert.equal(count,expectedCalls);assert.equal(waits,expectedWaits);
+ }
+});
+test('aborted rate wait makes no subsequent reservation',async()=>{
+ const ac=new AbortController();let calls=0;
+ const b=createGeoBudget({routeRateRetries:2,wait:async()=>ac.abort(),redisClient:{isReady:true,eval:async()=>{calls++;return -2;}}});
+ await assert.rejects(b.authorizeFallback('route',{}, {signal:ac.signal}));
+ assert.equal(calls,1);
+});

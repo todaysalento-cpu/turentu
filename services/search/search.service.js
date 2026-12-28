@@ -466,7 +466,7 @@ export async function cercaSlotUltra(richiesta, { collaudoCatalogoTerritoriale =
     const missionRoute = createMissionRouting(getDurataDistanza);
     let domanda = [];
     try {
-        domanda = await raccoltaVirtuale(pool,getDurataDistanza,{lat,lon},{lat:destLat,lon:destLon},orarioAndataUtente,info.durataMs,postiRichiesti);
+        domanda = await raccoltaVirtuale(pool,missionRoute,{lat,lon},{lat:destLat,lon:destLon},orarioAndataUtente,info.durataMs,postiRichiesti);
     } catch (e) { console.warn('[PopBus] Raccolta indisponibile', e.code || e.name); }
     if (!commercialIds.size && !domanda.length) return [];
 

@@ -1,5 +1,6 @@
 
 import express from 'express';
+import { monitorPayments } from './richieste-monitor.service.js';
 import { pool } from '../../db/db.js';
 import { authMiddleware, requireRole } from '../../middleware/auth.js';
 
@@ -40,6 +41,11 @@ router.get('/statistiche', async (req, res) => {
   }
 });
 
+router.get('/monitoraggio-pagamenti', async (req,res) => {
+  try { res.set('Cache-Control','no-store'); res.json(await monitorPayments(pool)); }
+  catch(err) { console.error('Admin monitoraggio pagamenti:',err.code||err.name);res.status(503).json({error:'Monitoraggio pagamenti non disponibile'}); }
+});
+
 router.get('/:tipo', async (req, res) => {
   const tipo = req.params.tipo;
 
@@ -78,6 +84,12 @@ router.get('/:tipo', async (req, res) => {
       where.push('start_datetime >= NOW()');
     }
 
+    if (req.query.payment_ids !== undefined) {
+      const ids=String(req.query.payment_ids).split(',');
+      if(ids.length>500 || ids.some(id=>!/^\d{1,18}$/.test(id))) return res.status(400).json({error:'Filtro pagamenti non valido'});
+      params.push(ids);
+      where.push('id = ANY($'+params.length+'::bigint[])');
+    }
     const clause = ' WHERE ' + where.join(' AND ');
 
     const page = Math.max(1,

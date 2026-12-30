@@ -71,3 +71,28 @@ export async function coordinatePolo(id) {
     const p=byId.get(id);
     return p?{lat:p.lat,lng:p.lng}:null;
 }
+
+
+// Nearby lookup uses only the existing independent OSM catalog, never Google.
+export function selectStrategicPoli(rows,center,radius=20000) {
+    if(!Number.isFinite(center?.lat)||!Number.isFinite(center?.lng)||Math.abs(center.lat)>90||Math.abs(center.lng)>180||(center.lat===0&&center.lng===0))return [];
+    if(![1000,20000].includes(radius))return [];
+    const r=Math.PI/180;
+    const kinds=new Set(['stazione_ferroviaria','aeroporto','terminal_aeroportuale','autostazione','ospedale']);
+    const seen=new Set(), candidates=[];
+    for(const p of rows){
+        if(!kinds.has(p.kind)&&!(p.kind==='interesse_pubblico'&&/universit|politecnic/i.test(p.nameKey??norm(p.name))))continue;
+        if(!/^turentu_[nw]\d+$/.test(p.id)||!p.name||!Number.isFinite(p.lat)||!Number.isFinite(p.lng)||Math.abs(p.lat)>90||Math.abs(p.lng)>180||(p.lat===0&&p.lng===0))continue;
+        if(p.kind==='aeroporto'&&/\bmilitar\w*/i.test(p.name))continue;
+        const h=Math.sin((p.lat-center.lat)*r/2)**2+Math.cos(center.lat*r)*Math.cos(p.lat*r)*Math.sin((p.lng-center.lng)*r/2)**2;
+        const meters=6371000*2*Math.asin(Math.sqrt(Math.max(0,Math.min(1,h))));
+        if(meters>radius||seen.has(p.id))continue;
+        seen.add(p.id);
+        candidates.push({meters,place_id:p.id,description:[p.name,p.comune,labels[p.kind],'© OpenStreetMap'].filter(Boolean).join(' · '),name:p.name,address:p.comune??'',lat:p.lat,lng:p.lng});
+    }
+    return candidates.sort((a,b)=>a.meters-b.meters||a.place_id.localeCompare(b.place_id)).slice(0,12).map(({meters,...row})=>row);
+}
+export async function poliStrategiciVicini(center,radius=20000) {
+    const {rows}=await catalog();
+    return selectStrategicPoli(rows,center,radius);
+}

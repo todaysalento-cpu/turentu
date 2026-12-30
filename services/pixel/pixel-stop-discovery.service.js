@@ -1,3 +1,4 @@
+import { googleApiFetch } from '../google-api/google-api-guard.service.js';
 // services/pixel/pixel-stop-discovery.service.js
 // PIXEL V5.4: Text Search iniziale, Nearby Search supplementare e diagnostica geografica. Nessuna persistenza.
 import { pool } from '../../db/db.js';
@@ -43,7 +44,7 @@ async function searchGoogleNearby(includedTypes, center, {
     'places.id,places.location,places.displayName,places.formattedAddress,places.primaryType,places.types,places.businessStatus'
 }) {
   if (!includedTypes?.length) throw new Error('Tipo Nearby non supportato');
-  const response = await fetchImpl('https://places.googleapis.com/v1/places:searchNearby', {
+  const response = await googleApiFetch('pixel-discovery', fetchImpl, 'https://places.googleapis.com/v1/places:searchNearby', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

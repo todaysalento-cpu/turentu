@@ -1,3 +1,5 @@
+import { withGoogleApiContext } from '../services/google-api/google-api-guard.service.js';
+import { requirePaidApiPermission } from '../services/google-api/paid-script-policy.js';
 import { readFileSync } from 'node:fs';
 import { setTimeout as pause } from 'node:timers/promises';
 const env = process.env;
@@ -9,6 +11,7 @@ const config = {
 };
 console.log(config);
 if (!process.argv.includes('--live')) process.exit(0);
+try { requirePaidApiPermission(process.argv.slice(2)); } catch(e) { console.error(e.message); process.exit(2); }
 const { getDurataDistanza } = await import('../utils/maps.util.js');
 const { livelloPerKm } = await import('../services/search/popbus-livelli.js');
 const pairs = [
@@ -63,13 +66,13 @@ const timeout = setTimeout(() => {
 }, 100000);
 console.error = () => {};
 try {
-  process.exitCode = await run();
+  process.exitCode = await withGoogleApiContext('diagnostic-routing-v3',run);
 } catch {
   console.log('Verificare il file nodi.json e la configurazione locale');
   process.exitCode = 1;
 } finally {
   clearTimeout(timeout);
-  if (config.fallback && config.redisConfigurato) {
+  if (config.redisConfigurato) {
     const { redisClient } = await import('../redis.js');
     if (redisClient?.isOpen) redisClient.destroy();
   }

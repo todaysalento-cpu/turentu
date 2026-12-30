@@ -1,3 +1,4 @@
+import { googleApiFetch } from '../google-api/google-api-guard.service.js';
 import { pixelDistanceMeters } from './pixel-stop-discovery.service.js';
 import { pool } from '../../db/db.js';
 
@@ -10,7 +11,7 @@ export function scadenzaUtileGoogle(partenza) {
 }
 
 async function posizioneGoogle(placeId, { apiKey, fetchImpl }) {
-    const response = await fetchImpl('https://places.googleapis.com/v1/places/' + encodeURIComponent(placeId), {
+    const response = await googleApiFetch('pixel-provisional', fetchImpl, 'https://places.googleapis.com/v1/places/' + encodeURIComponent(placeId), {
         headers: {
             'X-Goog-Api-Key': apiKey,
             'X-Goog-FieldMask': 'location,businessStatus'

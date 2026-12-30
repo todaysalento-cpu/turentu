@@ -23,6 +23,8 @@ function setup(body = deny, quota = true, config = env, alt = geo) {
   const run = createDistanceGeo({
     env: config,
     authorize: async () => quota,
+    guardFetch: (_source, transport, input, init) => transport(input, init),
+    geoGuardFetch: (_source, transport, input, init) => transport(input, init),
     fetchImpl: async (url) => {
       calls.push(url.hostname);
       if (url.hostname === 'maps.googleapis.com' && body instanceof Error)

@@ -1,3 +1,4 @@
+import apiMonitorRoutes from './api-monitor.routes.js';
 import richiesteRoutes from "./richieste.routes.js";
 import eventSourcesRoutes from './event-sources.routes.js';
 import eventImageJobsRoutes from "./event-image-jobs.routes.js";
@@ -25,6 +26,7 @@ import eventImagesRoutes from './event-images.routes.js';
 
 const router = express.Router();
 router.use(authMiddleware, requireRole('Admin', 'admin'));
+router.use('/api-monitor', apiMonitorRoutes);
 
 // --- Dashboard e Statistiche ---
 router.use('/dashboard', dashboardRoutes);

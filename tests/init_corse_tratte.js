@@ -1,10 +1,12 @@
+import { withGoogleApiContext } from '../services/google-api/google-api-guard.service.js';
+import { requirePaidApiPermission } from '../services/google-api/paid-script-policy.js';
 /**
  * TURENTU — inizializzazione diagnostica delle tratte NCC condivise.
  * Collocare in tests/init_corse_tratte.js.
  *
  * node tests/init_corse_tratte.js                 -> sola lettura DB, nessuna API Google
- * node tests/init_corse_tratte.js --preview-routing -> Google Directions, nessuna scrittura
- * node tests/init_corse_tratte.js --apply         -> Google Directions e INSERT transazionale
+ * node tests/init_corse_tratte.js --preview-routing --allow-paid-api -> Google Directions, nessuna scrittura
+ * node tests/init_corse_tratte.js --apply --allow-paid-api -> Google Directions e INSERT transazionale
  *
  * Limiti: NON attiva il ritorno nella ricerca, NON migra prenotazioni/pending,
  * NON modifica corse.arrivo_datetime né il prezzo, NON calcola riposi legali.
@@ -15,9 +17,9 @@ import { getRouteGeometry } from '../utils/maps.util.js';
 const IDS = [866, 899];
 const apply = process.argv.includes('--apply');
 const previewRouting = process.argv.includes('--preview-routing');
-const unknown = process.argv.slice(2).filter(x => !['--apply', '--preview-routing'].includes(x));
-if (unknown.length || (apply && previewRouting)) {
-  console.error('Uso: node tests/init_corse_tratte.js [--preview-routing | --apply]');
+const unknown = process.argv.slice(2).filter(x => !['--apply', '--preview-routing', '--allow-paid-api'].includes(x));
+if (unknown.length || (apply && previewRouting) || (!apply && !previewRouting && process.argv.includes('--allow-paid-api'))) {
+  console.error('Uso: node tests/init_corse_tratte.js [--preview-routing --allow-paid-api | --apply --allow-paid-api]');
   process.exit(2);
 }
 
@@ -138,10 +140,12 @@ async function main() {
 }
 
 try {
-  await main();
+  if(apply || previewRouting) requirePaidApiPermission(process.argv.slice(2));
+  await withGoogleApiContext('diagnostic-init-corse-tratte',main);
 } catch (err) {
   console.error('❌ Errore generale:', err.message);
   process.exitCode = 1;
 } finally {
   await pool.end();
+  try {const {redisClient}=await import('../redis.js');if(redisClient?.isOpen)await redisClient.quit();} catch{process.exitCode=1;}
 }

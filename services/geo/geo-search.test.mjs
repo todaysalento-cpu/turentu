@@ -8,7 +8,7 @@ function setup(http, budget=1, enabled=true) {
   const service=createSearchGeo({
     google:async()=>{
       if(http===200) return [{place_id:'google',description:'Tricase'}];
-      throw Object.assign(new Error(),{http,code:http===0?'GOOGLE_KEY_MISSING':undefined});
+      throw Object.assign(new Error(),{http,code:http===0?'GOOGLE_KEY_MISSING':http===999?'GOOGLE_GUARD_LIMIT_MONTHLY':undefined});
     },
     redisClient:{
       isReady:true, eval:async()=>budget,
@@ -16,6 +16,7 @@ function setup(http, budget=1, enabled=true) {
       get:async k=>cache.get(k)
     },
     ensureRedisReady:async()=>{},
+    geoGuardFetch: (_source, transport, input, init) => transport(input, init),
     env:{GEO_FALLBACK_ENABLED:String(enabled),GEOAPIFY_API_KEY:'test'},
     fetchImpl:async()=>{
       calls++;
@@ -28,7 +29,7 @@ function setup(http, budget=1, enabled=true) {
   return {service,calls:()=>calls};
 }
 const input={text:'Tricase',soloLocalita:true};
-for(const status of [403,429,503,0]) test('fallback '+status,async()=>{
+for(const status of [403,429,503,0,999]) test('fallback '+status,async()=>{
   const {service}=setup(status);
   const rows=await service.suggestions(input);
   assert.equal(rows.length,1);

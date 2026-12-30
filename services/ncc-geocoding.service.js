@@ -1,3 +1,4 @@
+import { googleApiFetch } from './google-api/google-api-guard.service.js';
 import { verificaRiusoCacheNcc, assegnaScadenzaGeograficaNcc } from './ncc-sicurezza-riuso.service.js';
 import { valutaSicurezzaIndirizzoNcc } from './ncc-sicurezza-indirizzo.service.js';
 import { risolviComuneNcc } from './ncc-risoluzione-comune.service.js';
@@ -248,7 +249,7 @@ export function creaGeocodingNcc(
 
           verificaHttp();
 
-          const response = await fetchImpl(
+          const response = await googleApiFetch('ncc-geocoding', fetchImpl,
             url,
             {
               ...options,

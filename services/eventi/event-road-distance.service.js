@@ -1,3 +1,4 @@
+import { googleApiFetch } from '../google-api/google-api-guard.service.js';
 import fetch from 'node-fetch';
 import { redisClient } from '../../redis.js';
 
@@ -150,7 +151,7 @@ export async function getEventRoadDistances(
     );
 
     try {
-      const response = await fetch(url.toString(), {
+      const response = await googleApiFetch('event-road-distance', fetch, url.toString(), {
         signal: controller.signal,
       });
 

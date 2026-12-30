@@ -1,3 +1,4 @@
+import { googleApiFetch } from '../google-api/google-api-guard.service.js';
 // services/pixel/pixel-stop-road-access.service.js
 // PIXEL: raggiungibilita' stradale stimata con Google Distance Matrix.
 // Non scrive sul DB e non certifica la possibilita' di fermata/carico/scarico.
@@ -60,7 +61,7 @@ export async function checkPixelStopRoadAccess(origine, destinazione, options = 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl(url.toString(), { signal: controller.signal });
+    const response = await googleApiFetch('pixel-road-access', fetchImpl, url.toString(), { signal: controller.signal });
     if (!response.ok) return result(STATI.UNKNOWN, 'http_error', { http_status: response.status });
     const data = await response.json();
     if (data?.status !== 'OK') {

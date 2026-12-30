@@ -1,3 +1,4 @@
+import { googleApiFetch } from './google-api/google-api-guard.service.js';
 import { verificaRiusoAutomaticoNcc, verificaRiusoCacheNcc, assegnaScadenzaGeograficaNcc } from './ncc-sicurezza-riuso.service.js';
 import { verificaCorrispondenzaStradeOsmNcc } from './ncc-verifica-strade-osm.service.js';
 import { confrontaCiviciNcc } from './ncc-confronto-civici.service.js';
@@ -368,7 +369,7 @@ async function leggiPuntoGoogleNcc(placeId, guard) {
   const apiKey = process.env.GOOGLE_MAPS_API_KEY;
   if (!apiKey) throw errore(503, 'Google Maps non disponibile.');
   if (!(await guard.autorizza('PLACES'))) throw errore(429, 'Budget Google Places esaurito.');
-  const response = await fetch('https://places.googleapis.com/v1/places/' + encodeURIComponent(placeId) + '?languageCode=it', {
+  const response = await googleApiFetch('ncc-geografia-prenotazioni', fetch, 'https://places.googleapis.com/v1/places/' + encodeURIComponent(placeId) + '?languageCode=it', {
     headers: { 'X-Goog-Api-Key': apiKey, 'X-Goog-FieldMask': 'id,location,addressComponents,displayName,types' },
     signal: AbortSignal.any([guard.signal, AbortSignal.timeout(6000)])
   });

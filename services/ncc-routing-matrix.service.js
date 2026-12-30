@@ -1,3 +1,4 @@
+import { googleApiFetch } from './google-api/google-api-guard.service.js';
 import { normalizzaIndirizzoNcc } from './ncc-normalizzazione-indirizzi.service.js';
 
 import fetch from 'node-fetch';
@@ -637,7 +638,7 @@ export function creaRoutingNcc({
         return null;
       }
 
-      const response = await fetchImpl(url.toString(), {
+      const response = await googleApiFetch('ncc-routing-matrix', fetchImpl, url.toString(), {
         signal: signalHttp
       });
 

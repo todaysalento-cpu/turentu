@@ -1,3 +1,4 @@
+import { googleApiFetch } from '../services/google-api/google-api-guard.service.js';
 import { getEventRoadDistances } from '../services/eventi/event-road-distance.service.js';
 import { authMiddleware } from '../middleware/auth.js';
 
@@ -93,7 +94,7 @@ async function geocodeGoogle(address, { signal } = {}) {
   }, 12000);
 
   try {
-    const response = await fetch(
+    const response = await googleApiFetch('route-distanza', fetch,
       `https://maps.googleapis.com/maps/api/geocode/json?${params.toString()}`,
       { signal: signalHttp }
     );

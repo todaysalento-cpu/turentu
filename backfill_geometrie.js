@@ -1,62 +1,50 @@
-// IMPORTANTE: Inizializza dotenv PRIMA di importare qualsiasi altro modulo
-import 'dotenv/config'; 
+// Default: no network or database connection. Explicit, bounded paid operation.
+import { parseBackfillOptions, shouldStopPaidScript } from './services/google-api/paid-script-policy.js';
+import { withGoogleApiContext } from './services/google-api/google-api-guard.service.js';
 
-import { pool } from './db/db.js';
-import polyline from 'polyline';
-import ngeohash from 'ngeohash';
-import { getRouteGeometry } from './utils/maps.util.js'; 
-
-async function backfill() {
-  // Verifica rapida della chiave API
-  if (!process.env.GOOGLE_MAPS_API_KEY) {
-    console.error("❌ ERRORE: GOOGLE_MAPS_API_KEY non trovata nel file .env!");
-    process.exit(1);
+async function main() {
+  const options=parseBackfillOptions(process.argv.slice(2));
+  if(!options){
+    console.log('Nessuna operazione. Uso: node backfill_geometrie.js --apply --allow-paid-api --limit=N (1-100)');
+    return;
   }
-
-  const client = await pool.connect();
+  await import('dotenv/config');
+  if(!process.env.GOOGLE_MAPS_API_KEY) throw new Error('GOOGLE_MAPS_API_KEY_MISSING');
+  const [{pool},{default:polyline},{default:ngeohash},{getRouteGeometry}]=await Promise.all([
+    import('./db/db.js'),import('polyline'),import('ngeohash'),import('./utils/maps.util.js')
+  ]);
+  let client, failures=0;
   try {
-    // Recupera solo le corse necessarie
-    const res = await client.query(`
-      SELECT id, 
-             ST_Y(origine::geometry) as lat1, ST_X(origine::geometry) as lon1, 
-             ST_Y(destinazione::geometry) as lat2, ST_X(destinazione::geometry) as lon2 
-      FROM corse 
-      WHERE percorso_polyline IS NULL
-    `);
-    
-    console.log(`🚀 Trovate ${res.rows.length} corse da aggiornare.`);
-
-    for (const c of res.rows) {
+    client=await pool.connect();
+    const res=await client.query(`
+      SELECT id, ST_Y(origine::geometry) AS lat1, ST_X(origine::geometry) AS lon1,
+             ST_Y(destinazione::geometry) AS lat2, ST_X(destinazione::geometry) AS lon2
+      FROM corse WHERE percorso_polyline IS NULL ORDER BY id LIMIT $1
+    `,[options.limit]);
+    console.log('Corse selezionate:',res.rows.length);
+    for(const c of res.rows){
       try {
-        // 1. Chiamata REALE al servizio di routing tramite utility
-        const route = await getRouteGeometry(
-            { lat: c.lat1, lon: c.lon1 }, 
-            { lat: c.lat2, lon: c.lon2 }
-        );
-        
-        // 2. Decodifica e generazione hash
-        const decoded = polyline.decode(route.polyline);
-        const hashes = decoded.map(p => ngeohash.encode(p[0], p[1], 5));
-
-        // 3. Aggiornamento nel DB
-        await client.query(
-          `UPDATE corse SET percorso_polyline = $1, path_geohashes = $2, distanza = $3 WHERE id = $4`,
-          [route.polyline, hashes, route.distanza / 1000, c.id]
-        );
-        
-        console.log(`✅ Corsa ${c.id} aggiornata: ${route.distanza / 1000} km.`);
-      } catch (err) {
-        // Logging dell'errore specifico, senza interrompere l'intero processo
-        console.error(`💥 Errore corsa ${c.id}: ${err.message}`);
+        const route=await getRouteGeometry({lat:c.lat1,lon:c.lon1},{lat:c.lat2,lon:c.lon2});
+        if(typeof route?.polyline!=='string'||!route.polyline||
+          !Number.isFinite(route.distanzaKm)||route.distanzaKm<=0) throw new Error('ROUTING_INVALID');
+        const hashes=polyline.decode(route.polyline).map(p=>ngeohash.encode(p[0],p[1],5));
+        const result=await client.query(`
+          UPDATE corse SET percorso_polyline=$1,path_geohashes=$2,distanza=$3
+          WHERE id=$4 AND percorso_polyline IS NULL
+        `,[route.polyline,hashes,route.distanzaKm,c.id]);
+        console.log('Corsa',c.id,result.rowCount===1?'aggiornata':'gia aggiornata');
+      } catch(e) {
+        failures++;
+        console.warn('Errore corsa',c.id,e?.code??'BACKFILL_ERROR');
+        if(shouldStopPaidScript(e)) break;
       }
     }
-  } catch (dbErr) {
-    console.error("💥 Errore di connessione al database:", dbErr.message);
   } finally {
-    client.release();
-    console.log("🏁 Operazione conclusa.");
-    process.exit(0);
+    client?.release();
+    await pool.end();
+    try {const {redisClient}=await import('./redis.js');if(redisClient?.isOpen)await redisClient.quit();}catch{failures++;}
   }
+  if(failures)process.exitCode=1;
 }
-
-backfill();
+try {await withGoogleApiContext('backfill-geometrie',main);}
+catch(e){console.error(e?.code??e?.message??'BACKFILL_ERROR');process.exitCode=1;}

@@ -1,8 +1,11 @@
+import { geoapifyApiFetch } from '../google-api/google-api-guard.service.js';
 import { GeoProviderError } from './geo-gateway.service.js';
 export function createGeoapifyProvider({
   apiKey = process.env.GEOAPIFY_API_KEY,
   fetchImpl = globalThis.fetch,
   timeoutMs = 6000,
+  guardFetch = geoapifyApiFetch,
+  source = 'geoapify-provider',
 } = {}) {
   const invalid = () => new GeoProviderError('GEO_INVALID_INPUT');
   const coord = (p) => {
@@ -31,7 +34,7 @@ export function createGeoapifyProvider({
     url.searchParams.set('apiKey', apiKey);
     const timeout = AbortSignal.timeout(timeoutMs);
     try {
-      const r = await fetchImpl(url, {
+      const r = await guardFetch(source, fetchImpl, url, {
         redirect: 'error',
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });

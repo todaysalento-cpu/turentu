@@ -1,3 +1,4 @@
+import { withGoogleApiContext } from '../services/google-api/google-api-guard.service.js';
 // Process-local lifecycle: stopping never cancels an application transaction.
 export function createPixelFirstScheduler({schedule,run,logger=console}) {
   let task=null,active=null,stopping=false,generation=0,last=null,stopPromise=null;
@@ -9,7 +10,7 @@ export function createPixelFirstScheduler({schedule,run,logger=console}) {
     task=schedule('* * * * *',()=>{
       if(!task || stopping || token!==generation || active) return;
       const started=performance.now();
-      active=Promise.resolve().then(run).then(()=>{
+      active=Promise.resolve().then(()=>withGoogleApiContext('pixel-worker',run)).then(()=>{
         last={ok:true,durationMs:Math.round(performance.now()-started),finishedAt:new Date().toISOString()};
       },error=>{
         last={ok:false,durationMs:Math.round(performance.now()-started),finishedAt:new Date().toISOString()};

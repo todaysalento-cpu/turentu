@@ -7,7 +7,7 @@ test('cold routing: rate-limited fallback waits then returns real distance, once
   reservations++;return reservations===1?-2:1;
  }}}});
  const {createDistanceGeo}=await import('./geo-distance.service.js');
- const run=createDistanceGeo({env:{GOOGLE_MAPS_API_KEY:'fake',GEOAPIFY_API_KEY:'fake2',GEO_FALLBACK_ENABLED:'true'},fetchImpl:async url=>{
+ const run=createDistanceGeo({guardFetch:(_source,transport,input,init)=>transport(input,init),geoGuardFetch:(_source,transport,input,init)=>transport(input,init),env:{GOOGLE_MAPS_API_KEY:'fake',GEOAPIFY_API_KEY:'fake2',GEO_FALLBACK_ENABLED:'true'},fetchImpl:async url=>{
   if(url.hostname==='maps.googleapis.com')return {ok:true,status:200,json:async()=>({status:'REQUEST_DENIED'})};
   providerCalls++;return {ok:true,status:200,json:async()=>({features:[{geometry:{type:'LineString'},properties:{distance:58098,time:2950}}]})};
  }});

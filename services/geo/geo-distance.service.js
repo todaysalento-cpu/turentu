@@ -1,3 +1,4 @@
+import { googleApiFetch } from '../google-api/google-api-guard.service.js';
 import { createGeoGateway, GeoProviderError } from './geo-gateway.service.js';
 import { createGeoapifyProvider } from './geo-geoapify.provider.js';
 import { createGeoBudget } from './geo-budget.service.js';
@@ -15,6 +16,8 @@ export function createDistanceGeo({
   env = process.env,
   fetchImpl = globalThis.fetch,
   authorize,
+  guardFetch = googleApiFetch,
+  geoGuardFetch,
 } = {}) {
   const enabled =
     env.GEO_FALLBACK_ENABLED === 'true' && !!env.GEOAPIFY_API_KEY?.trim();
@@ -58,7 +61,7 @@ export function createDistanceGeo({
       });
       let res, d;
       try {
-        res = await fetchImpl(u, {
+        res = await guardFetch('geo-distance', fetchImpl, u, {
           signal: AbortSignal.timeout(6000),
           redirect: 'error',
         });
@@ -94,6 +97,8 @@ export function createDistanceGeo({
     geoapify: createGeoapifyProvider({
       apiKey: env.GEOAPIFY_API_KEY,
       fetchImpl,
+      source: 'geo-distance-fallback',
+      guardFetch: geoGuardFetch,
     }),
     authorizeFallback: authorize ?? reserve,
   });

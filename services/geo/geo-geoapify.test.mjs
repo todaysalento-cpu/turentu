@@ -4,6 +4,7 @@ import { createGeoapifyProvider } from './geo-geoapify.provider.js';
 test('autocomplete normalizzato', async () => {
   const p = createGeoapifyProvider({
     apiKey: 'fake',
+    guardFetch: (_source, transport, input, init) => transport(input, init),
     fetchImpl: async (u) => {
       assert.equal(u.pathname, '/v1/geocode/autocomplete');
       return {
@@ -22,6 +23,7 @@ test('autocomplete normalizzato', async () => {
 test('routing ordine coordinate e unita', async () => {
   const p = createGeoapifyProvider({
     apiKey: 'fake',
+    guardFetch: (_source, transport, input, init) => transport(input, init),
     fetchImpl: async (u) => {
       assert.equal(u.searchParams.get('waypoints'), '40,18|41,17');
       return {
@@ -56,6 +58,7 @@ test('routing ordine coordinate e unita', async () => {
 test('quota e input invalido', async () => {
   const p = createGeoapifyProvider({
     apiKey: 'fake',
+    guardFetch: (_source, transport, input, init) => transport(input, init),
     fetchImpl: async () => ({ ok: false, status: 429 }),
   });
   await assert.rejects(p.geocode({ text: 'Lecce' }), {

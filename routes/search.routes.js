@@ -1,3 +1,5 @@
+import {createMobileGeoHandler,createMobileGeoRateLimiter} from "../services/google-api/mobile-geo-handler.js";
+import { googleApiFetch } from '../services/google-api/google-api-guard.service.js';
 import {createSearchGeo} from "../services/geo/geo-search.service.js";
 import {redisClient,ensureRedisReady} from "../redis.js";
 import express from "express";
@@ -8,22 +10,32 @@ import { catalogoBookingEnabled } from "../services/search/search-catalogo-terri
 import {withPopbusWalletCapability} from "../services/payments/popbus-wallet-rollout.js";
 import {launchEnabled} from "../services/production-guard/commercial-launch.service.js";
 
-import { coordinatePolo, suggerimentiPoli } from "../services/search/search-poli-pubblici.service.js";
+import { coordinatePolo, suggerimentiPoli, poliStrategiciVicini } from "../services/search/search-poli-pubblici.service.js";
 
 
 const router = express.Router();
 
-async function richiestaGooglePlaces(path, fieldMask, body) {
+const mobileGeoHandler=createMobileGeoHandler({
+  authorize:createMobileGeoRateLimiter(ensureRedisReady),
+  nearbyCatalog:poliStrategiciVicini,
+  catalogSuggestions:suggerimentiPoli,
+  externalSuggestions:(text,signal)=>searchGeo().suggestions({text,soloLocalita:false,signal}),
+  localDetails:(id)=>id.startsWith("geoapify_")?searchGeo().details(id):coordinatePolo(id)
+});
+router.post("/mobile-geo/:operation",mobileGeoHandler);
+
+
+async function richiestaGooglePlaces(path, fieldMask, body, signal) {
   const apiKey = process.env.GOOGLE_MAPS_API_KEY;
   if (!apiKey) throw Object.assign(new Error("Google Places non configurato"), {code:"GOOGLE_KEY_MISSING"});
-  const risposta = await fetch(`https://places.googleapis.com/v1/${path}`, {
+  const risposta = await googleApiFetch('route-search', fetch, `https://places.googleapis.com/v1/${path}`, {
     headers: {
       "X-Goog-Api-Key": apiKey,
       "X-Goog-FieldMask": fieldMask,
       ...(body && { "Content-Type": "application/json" })
     },
     ...(body && { method: "POST", body: JSON.stringify(body) }),
-    signal: AbortSignal.timeout(6000)
+    signal: signal ? AbortSignal.any([signal,AbortSignal.timeout(6000)]) : AbortSignal.timeout(6000)
   });
   if (!risposta.ok) {
     const errore = new Error(`Google Places HTTP ${risposta.status}`);
@@ -34,13 +46,13 @@ async function richiestaGooglePlaces(path, fieldMask, body) {
 }
 
 let geoSearch;
-function searchGeo(){return geoSearch ??= createSearchGeo({redisClient,ensureRedisReady,google:async ({text: testo,soloLocalita})=>{
+function searchGeo(){return geoSearch ??= createSearchGeo({redisClient,ensureRedisReady,google:async ({text: testo,soloLocalita,signal})=>{
     const { suggestions = [] } = await richiestaGooglePlaces(
       "places:autocomplete",
       "suggestions.placePrediction.placeId,suggestions.placePrediction.text,suggestions.placePrediction.structuredFormat.mainText",
       { input: testo, languageCode: "it", regionCode: "it",
         ...(soloLocalita && { includedPrimaryTypes: ["(cities)"] }),
-        locationBias: { circle: { center: { latitude: 40.35, longitude: 18.17 }, radius: 50000 } } }
+        locationBias: { circle: { center: { latitude: 40.35, longitude: 18.17 }, radius: 50000 } } },signal
     );
     const luoghi = suggestions.flatMap(({ placePrediction }) => {
       const place_id = placePrediction?.placeId;

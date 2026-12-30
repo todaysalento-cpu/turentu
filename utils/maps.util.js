@@ -1,3 +1,4 @@
+import { googleApiFetch } from '../services/google-api/google-api-guard.service.js';
 import {createDistanceGeo} from '../services/geo/geo-distance.service.js';
 import fetch from "node-fetch";
 import { reservePixelRoutingRequest } from './pixel-routing-budget.js';
@@ -55,7 +56,7 @@ export async function getRouteGeometry(origine, destinazione, {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetchImpl(url, { signal: controller.signal });
+    const res = await googleApiFetch('maps-directions', fetchImpl, url, { signal: controller.signal });
     if (!res.ok) throw Object.assign(new Error('Routing HTTP non disponibile'), { code: 'ROUTING_HTTP_ERROR' });
     const data = await res.json();
 
@@ -133,7 +134,7 @@ export async function getLocalitaSafe(coord) {
 
   try {
     const url = `https://maps.googleapis.com/maps/api/geocode/json?latlng=${c.lat},${c.lon}&key=${GOOGLE_MAPS_API_KEY}`;
-    const res = await fetch(url);
+    const res = await googleApiFetch('maps-reverse-geocode', fetch, url);
     const data = await res.json();
 
     if (data.status !== "OK" || !data.results?.length) return "Località sconosciuta";
@@ -183,7 +184,7 @@ export async function getLocalitaDetails(coord) {
     const url =
       `https://maps.googleapis.com/maps/api/geocode/json?latlng=${c.lat},${c.lon}&key=${GOOGLE_MAPS_API_KEY}&language=it`;
 
-    const response = await fetch(url);
+    const response = await googleApiFetch('maps-reverse-geocode', fetch, url);
 
     if (!response.ok) {
       throw new Error(`Google Geocoding HTTP ${response.status}`);
@@ -278,7 +279,7 @@ export async function searchGooglePlaces(textQuery, center, {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl('https://places.googleapis.com/v1/places:searchText', {
+    const response = await googleApiFetch('maps-text-search', fetchImpl, 'https://places.googleapis.com/v1/places:searchText', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

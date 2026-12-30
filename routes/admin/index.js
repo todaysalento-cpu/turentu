@@ -1,3 +1,4 @@
+import richiesteRoutes from "./richieste.routes.js";
 import eventSourcesRoutes from './event-sources.routes.js';
 import eventImageJobsRoutes from "./event-image-jobs.routes.js";
 import express from 'express';
@@ -50,5 +51,7 @@ router.use('/event-images', eventImagesRoutes);
 router.use('/event-sources', eventSourcesRoutes);
 
 router.use("/event-image-jobs", eventImageJobsRoutes);
+
+router.use("/richieste", richiesteRoutes);
 
 export default router;

@@ -33,7 +33,8 @@ test('outbox: solo eventi nuovi, rollback, deduplica documenti, nessuna PII',asy
 
 test('worker: fan-out admin, preferenze, destinatari, retry e idempotenza',async()=>{
   // Substitute only production adapters; execute the exact worker functions and SQL in isolated PostgreSQL.
-  const service=fs.readFileSync(path.join(__dirname,'../services/notifications/admin-operational.service.js'),'utf8').replace(/^import .*;\r?\n/gm,'');
+  const tokenService=fs.readFileSync(path.join(__dirname,'../services/notifications/push-token.service.js'),'utf8').replace(/^import .*;\r?\n/gm,'');
+  const service=tokenService+'\n'+fs.readFileSync(path.join(__dirname,'../services/notifications/admin-operational.service.js'),'utf8').replace(/^import .*;\r?\n/gm,'');
   const {dispatchEvents,deliverJobs,operationalNotificationConfig}=await import('data:text/javascript;base64,'+Buffer.from(service).toString('base64'));
   assert.equal(operationalNotificationConfig({}),null);
   assert.equal(operationalNotificationConfig({ADMIN_OPERATIONAL_NOTIFICATION_ADMIN_IDS:'1,invalid',ADMIN_OPERATIONAL_NOTIFICATIONS_MODE:'test'}),null);
@@ -46,9 +47,24 @@ test('worker: fan-out admin, preferenze, destinatari, retry e idempotenza',async
       CREATE TABLE veicolo(id int primary key,driver_id int);
       CREATE TABLE documenti_autista(autista_id int,tipo text,url text,stato text);
       CREATE TABLE notifications(id int generated always as identity primary key,user_id int,type text,message text,seen boolean,created_at timestamptz);
-      CREATE TABLE utente_push_tokens(user_id int,push_token text);
+      CREATE TABLE utente_push_tokens(
+        id int generated always as identity primary key,
+        user_id int,
+        push_token text,
+        device_type text,
+        created_at timestamptz default now(),
+        UNIQUE(user_id,push_token)
+      );
+
+      CREATE TABLE notification_invalid_tokens(
+        token_hash text primary key,
+        invalidated_at timestamptz default now()
+      );
       INSERT INTO utente VALUES(1,'Admin','a@example.test',null),(2,'admin','b@example.test',null),(3,'cliente','c@example.test',null),(4,'admin','removed@example.test',now());
-      INSERT INTO utente_push_tokens VALUES(1,'token-a'),(2,'token-b'),(3,'token-c');`);
+      INSERT INTO utente_push_tokens(user_id,push_token)
+   VALUES(1,'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'),
+         (2,'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB'),
+         (3,'CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC');`);
     await db.exec(migration);
     await db.exec("INSERT INTO admin_operational_preferences VALUES(2,'popbus',false,false); INSERT INTO richieste_pop_bus VALUES(42,2)");
     const adapter={query:async(...a)=>{const r=await db.query(...a);return {...r,rowCount:r.rows.length};},connect:async()=>({...adapter,release(){}})};
@@ -58,7 +74,7 @@ test('worker: fan-out admin, preferenze, destinatari, retry e idempotenza',async
     assert.deepEqual(sockets.map(n=>n.userId).sort(),[1,2]);
     const senders={scope,mailReady:()=>true,mail:async(...a)=>{emails.push(a);throw Object.assign(Error('test retry'),{code:'TEMP'});},push:async(...a)=>{pushes.push(a);return {success:true};}};
     await deliverJobs(adapter,senders);
-    assert.equal(emails.length,1);assert.equal(emails[0][0],'a@example.test');assert.equal(pushes.length,1);assert.equal(pushes[0][0],'token-a');
+    assert.equal(emails.length,1);assert.equal(emails[0][0],'a@example.test');assert.equal(pushes.length,1);assert.equal(pushes[0][0],'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
     let rows=(await db.query('SELECT channel,status,attempts FROM admin_operational_deliveries ORDER BY channel')).rows;
     assert.deepEqual(rows,[{channel:'email',status:'pending',attempts:1},{channel:'push',status:'sent',attempts:1}]);
     await db.exec("UPDATE admin_operational_deliveries SET next_attempt=now() WHERE channel='email'");

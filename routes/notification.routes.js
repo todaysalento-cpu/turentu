@@ -1,3 +1,4 @@
+import { registerPushToken } from '../services/notifications/push-token.service.js';
 import express from 'express';
 import { authMiddleware } from '../middleware/auth.js';
 import { pool } from '../db/db.js';
@@ -63,33 +64,34 @@ router.get('/', authMiddleware, async (req, res) => {
 });
 
 // 2. Registrazione Push Token (AGGIONATO: DELETE + INSERT per compatibilità totale)
+
 router.post('/register-token', authMiddleware, async (req, res) => {
+  const { pushToken, device_type, deviceType } = req.body;
+
+  if (!pushToken) {
+    return res.status(400).json({
+      message: 'Push token mancante'
+    });
+  }
+
   try {
-    const { pushToken } = req.body;
-    const userId = req.user.id;
-
-    if (!pushToken) {
-      return res.status(400).json({ message: 'Push token mancante' });
-    }
-
-    console.log(`📥 [NOTIF_DB] Registrazione token per utente ${userId}`);
-
-    // Pulizia: rimuoviamo il vecchio token per evitare duplicati
-    await pool.query(`DELETE FROM utente_push_tokens WHERE user_id = $1`, [userId]);
-
-    // Inserimento pulito
-    await pool.query(
-      `INSERT INTO utente_push_tokens (user_id, push_token, created_at) 
-       VALUES ($1, $2, NOW())`,
-      [userId, pushToken]
+    const result = await registerPushToken(
+      req.user.id, pushToken, device_type || deviceType
     );
 
-    res.status(200).json({ success: true });
+    if (result.conflict) {
+      return res.status(409).json({
+        message: 'Token associato a un altro account'
+      });
+    }
+
+    res.json(result);
   } catch (err) {
-    console.error('❌ [NOTIF_DB] Errore salvataggio token:', err);
+    console.error('[PUSH TOKEN]', err.code || err.name);
     res.status(500).json({ message: 'Errore server' });
   }
 });
+
 
 // 3. Segna come letto
 router.post('/mark-seen', authMiddleware, async (req, res) => {

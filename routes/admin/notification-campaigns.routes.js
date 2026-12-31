@@ -1,3 +1,4 @@
+import { getFcmTokens, invalidateFcmToken } from '../../services/notifications/push-token.service.js';
 import express from 'express';
 import multer from 'multer';
 import { v2 as cloudinary } from 'cloudinary';
@@ -226,15 +227,12 @@ router.post('/test',wrap(async (req,res) => {
   if (targetId !== String(req.user.id) && !testContacts.has(targetId)) {
     reject(403,'Contatto non autorizzato a ricevere notifiche di test.');
   }
-  const {rows:[dest]} = await pool.query(`SELECT t.push_token FROM utente_push_tokens t
-    WHERE t.user_id=$1 AND t.push_token ~ '^[A-Za-z0-9_:-]{40,}$'
-    AND NOT EXISTS (SELECT 1 FROM utente_push_tokens x WHERE x.push_token=t.push_token AND x.user_id<>t.user_id)
-    AND EXISTS (SELECT 1 FROM utente u WHERE u.id=t.user_id AND u.eliminato_il IS NULL)
-    ORDER BY t.created_at DESC NULLS LAST LIMIT 1`,[targetId]);
-  if (!dest) reject(400,'Nessun token FCM per questo account.');
+  const [token] = await getFcmTokens(targetId, pool);
+  if (!token) reject(400,'Nessun token FCM per questo account.');
   await audit(pool,req.user.id,null,'test_attempt',{recipientId:targetId});
-  const result = await sendCampaignPush({...item,id:'test'},dest.push_token,'test-' + Date.now());
+  const result = await sendCampaignPush({...item,id:'test'},token,'test-' + Date.now());
   await audit(pool,req.user.id,null,'test_result',{accepted:!!result?.success,recipientId:targetId});
+  if (!result?.success) await invalidateFcmToken(token, result?.code, pool);
   if (!result?.success) reject(502,'Firebase non ha confermato l’invio di test.');
   res.json({accepted:true});
 }));

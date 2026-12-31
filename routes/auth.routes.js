@@ -1,3 +1,4 @@
+import { registerPushToken } from '../services/notifications/push-token.service.js';
 
 import {
   removeAccountTx
@@ -467,24 +468,38 @@ router.post('/apple', async (req, res) => {
 });
 
 // ===================== SAVE PUSH TOKEN =====================
-router.post('/me/push-token', authenticate, (req, res) => {
-  const user = req.user;
-  const { push_token, device_type } = req.body;
-  if (!push_token) return res.status(400).json({ message: 'push_token richiesto' });
 
-  pool.query(`
-    INSERT INTO utente_push_tokens (user_id, push_token, device_type)
-    VALUES ($1, $2, $3)
-    ON CONFLICT (user_id, push_token) DO NOTHING
-  `, [user.id, push_token, device_type || 'unknown'])
-    .then(() => {
-      console.log(`📱 [POST /me/push-token] Token push salvato per utente ID: ${user.id}`);
-      res.json({ message: 'Token push salvato' });
-    })
-    .catch(err => {
-      console.error('❌ [POST /me/push-token] Errore DB:', err);
-      res.status(500).json({ message: 'Errore server' });
+router.post('/me/push-token', authenticate, async (req, res) => {
+  const { push_token, device_type } = req.body;
+
+  if (!push_token) {
+    return res.status(400).json({
+      message: 'push_token richiesto'
     });
+  }
+
+  try {
+    const result = await registerPushToken(
+      req.user.id, push_token, device_type
+    );
+
+    if (result.conflict) {
+      return res.status(409).json({
+        message: 'Token associato a un altro account'
+      });
+    }
+
+    res.json({
+      message: result.ignored
+        ? 'Token non FCM ignorato'
+        : 'Token push salvato',
+      ...result
+    });
+  } catch (err) {
+    console.error('[PUSH TOKEN]', err.code || err.name);
+    res.status(500).json({ message: 'Errore server' });
+  }
 });
+
 
 export { router };

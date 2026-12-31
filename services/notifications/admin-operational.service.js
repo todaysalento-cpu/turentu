@@ -1,3 +1,4 @@
+import { getFcmTokens, invalidateFcmToken } from './push-token.service.js';
 import { pool } from '../../db/db.js';
 import { sendNotification } from '../../socket.js';
 import { isGmailConfigured, sendTurentuEmail } from '../auth/gmail.service.js';
@@ -74,11 +75,32 @@ export async function deliverJobs(db=pool, {mail=sendTurentuEmail,push=sendPush,
         if(!recipient.email) status='skipped';
         else await mail(recipient.email,'Turentu Admin - '+titles[recipient.kind],recipient.message+'\n\nConsulta il pannello Admin di Turentu per i dettagli.');
       } else {
-        const {rows:[device]}=await db.query('SELECT push_token FROM utente_push_tokens WHERE user_id=$1 AND push_token IS NOT NULL LIMIT 1',[job.admin_id]);
-        if(!device?.push_token) status='skipped';
+
+        const [token] = await getFcmTokens(job.admin_id, db);
+
+        if (!token) status = 'skipped';
         else {
-          const result=await push(device.push_token,titles[recipient.kind],recipient.message,{type:'admin_operational_'+recipient.kind,notificationId:String(job.notification_id),entityId:recipient.entity_id});
-          if(!result?.success) throw Object.assign(new Error('PUSH_FAILED'),{code:result?.code});
+          const result = await push(
+            token,
+            titles[recipient.kind],
+            recipient.message,
+            {
+              type: 'admin_operational_' + recipient.kind,
+              notificationId: String(job.notification_id),
+              entityId: recipient.entity_id
+            }
+          );
+
+          if (!result?.success) {
+            await invalidateFcmToken(
+              token, result?.code, db
+            );
+
+            throw Object.assign(
+              new Error('PUSH_FAILED'),
+              { code: result?.code }
+            );
+          }
         }
       }
     } catch(e) { error=String(e.code||e.name||'DELIVERY_ERROR').slice(0,100); status=job.attempts>=5?'failed':'pending'; }

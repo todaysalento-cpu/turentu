@@ -4,6 +4,25 @@ import { enforceLiveScriptPermission } from './paid-script-policy.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 const context = new AsyncLocalStorage();
+const pixelCycle = new AsyncLocalStorage();
+const POLICY_DENIALS = new Set(['DISABLED','API_DISABLED','MODULE_DISABLED']);
+
+async function runPixelCycle(run) {
+  const scope={byGuard:new Map(),closed:false};
+  return pixelCycle.run(scope,async()=>{
+    try {return await run();}
+    finally {
+      scope.closed=true;
+      for(const entries of scope.byGuard.values()) {
+        for(const entry of entries.values()) {
+          if(entry.count===0) continue;
+          try {await entry.flush(entry.count);}
+          catch {console.warn('[API_GUARD] PIXEL_SUPPRESSED_COUNTER_NOT_RECORDED');}
+        }
+      }
+    }
+  });
+}
 const PREFIX = 'turentu:google-api-guard:v1:{ledger}';
 const TTL = 400 * 86400;
 const MICRO = 1_000_000;
@@ -22,7 +41,11 @@ const tag = s => {
 };
 
 export function withGoogleApiContext(caller, run) {
-  return context.run(tag(caller),run);
+  caller=tag(caller);
+  return context.run(caller,()=>{
+    if(caller==='pixel-worker' && !pixelCycle.getStore()) return runPixelCycle(run);
+    return run();
+  });
 }
 export function identifyGoogleApi(input) {
   let u;
@@ -127,6 +150,11 @@ local observedDay=ARGV[11]
 local forced=ARGV[12] or ''
 local apiCap=tonumber(ARGV[13] or '0')
 local unitCap=tonumber(ARGV[14] or '-1')
+local blockedCount=tonumber(ARGV[15] or '1')
+if ARGV[15] and (cost~=0 or blockedCount<1 or blockedCount~=math.floor(blockedCount)
+  or (forced~='DISABLED' and forced~='API_DISABLED' and forced~='MODULE_DISABLED')) then
+  return redis.error_reply('INVALID_SUPPRESSED_BATCH')
+end
 local apiDayUnits=tonumber(redis.call('HGET',KEYS[1],'api:'..api..':reserved_units') or '0')
 local totalDay=tonumber(redis.call('HGET',KEYS[1],metric) or '0')
 local totalMonth=tonumber(redis.call('HGET',KEYS[2],metric) or '0')
@@ -142,10 +170,10 @@ elseif apiCap>0 and apiMonth+cost>apiCap then reason='API' end
 redis.call('HSETNX',KEYS[2],'first_observed_day',observedDay)
 for _,key in ipairs(KEYS) do
   if reason~='OK' then
-    redis.call('HINCRBY',key,'blocked',1)
-    redis.call('HINCRBY',key,'caller:'..caller..':blocked',1)
-    redis.call('HINCRBY',key,'api:'..api..':blocked',1)
-    redis.call('HINCRBY',key,'source:'..source..':blocked',1)
+    for _,p in ipairs({'','api:'..api..':','source:'..source..':','caller:'..caller..':'}) do
+      redis.call('HINCRBY',key,p..'blocked',blockedCount)
+      if ARGV[15] then redis.call('HINCRBY',key,p..'suppressed',blockedCount) end
+    end
   else
     for _,p in ipairs({'','api:'..api..':','source:'..source..':','caller:'..caller..':'}) do
       redis.call('HINCRBY',key,p..'authorized_requests',1)
@@ -201,24 +229,52 @@ function createLedgerGuard({env=process.env,getRedis=liveRedis,now=()=>new Date(
     if(!getPolicy||(isPolicyEnabled&&!isPolicyEnabled()))return null;
     try{const p=await getPolicy();if(!p||typeof p.revision!=='string'||!/^\d{1,15}$/.test(p.revision))throw new Error();return {...p,policy:enforceCeilings(normalizePolicy(p.policy),env)};}catch{throw err(code('POLICY_UNAVAILABLE'));}
   }
+  const scopeId=Symbol(provider);
   async function request(source,fetchImpl,input,init={}) {
     source=tag(source);
     const caller=context.getStore() ?? source;
     const {api,units}=geo?identifyGeoapifyApi(input):identifyGoogleApi(input);
+    if(typeof fetchImpl!=='function') throw err(code('TRANSPORT_INVALID'));
+    if(init.signal?.aborted) throw err(code('ABORTED'));
+    const scope=caller==='pixel-worker'?pixelCycle.getStore():null;
+    let entries;
+    let denialKey;
+    // Memoize only explicit negative authorization for this tick, never data
+    // or permission to send. Separate source/API/provider and billing day.
+    if(scope&&!scope.closed) {
+      if(!scope.byGuard.has(scopeId)) scope.byGuard.set(scopeId,new Map());
+      entries=scope.byGuard.get(scopeId);
+      denialKey=JSON.stringify([getPeriod().day,api,source]);
+      const prior=entries.get(denialKey);
+      if(prior) {
+        prior.count++;
+        throw err(code('LIMIT_')+prior.reason);
+      }
+    }
     const policy=await snapshot();
     const cfg=policy?providerConfig(policy,provider,api,source,caller):(geo?geoConfig(env):config(env));
     const cost=cfg.reason?0:geo?units:positive(units*Number(cfg.rates[api]),1e12);
-    if(typeof fetchImpl!=='function') throw err(code('TRANSPORT_INVALID'));
-    if(init.signal?.aborted) throw err(code('ABORTED'));
     const p=getPeriod();
     const keys=keysFor(p,prefix);
     const c=await redis();
+    const args=[cost,units,cfg.day,cfg.month,
+        Object.hasOwn(cfg.callerCaps,caller)?cfg.callerCaps[caller]:0,api,source,caller,TTL,metric,p.daysElapsed,cfg.reason??'',cfg.apiCaps?.[api]??0,geo?-1:(cfg.dailyUnitCaps??GOOGLE_DAILY_UNIT_CEILINGS)[api]].map(String);
     let result;
-    try {
-      result=await c.eval(RESERVE,{keys,arguments:[cost,units,cfg.day,cfg.month,
-        Object.hasOwn(cfg.callerCaps,caller)?cfg.callerCaps[caller]:0,api,source,caller,TTL,metric,p.daysElapsed,cfg.reason??'',cfg.apiCaps?.[api]??0,geo?-1:(cfg.dailyUnitCaps??GOOGLE_DAILY_UNIT_CEILINGS)[api]].map(String)});
-    } catch {throw err(code('RESERVATION_FAILED'));}
-    if(result!=='OK') throw err(code('LIMIT_')+(['DAILY','DAILY_UNITS','MONTHLY','CALLER','API','DISABLED','API_DISABLED','MODULE_DISABLED'].includes(result)?result:'UNKNOWN'));
+    try {result=await c.eval(RESERVE,{keys,arguments:args});}
+    catch {throw err(code('RESERVATION_FAILED'));}
+    if(result!=='OK') {
+      if(entries&&!scope.closed&&policy&&POLICY_DENIALS.has(result)&&cfg.reason===result) {
+        denialKey=JSON.stringify([p.day,api,source]);
+        if(!entries.has(denialKey)) entries.set(denialKey,{reason:result,count:0,
+          flush:async count=>{
+            // The same forced denial can only increment blocked/suppressed.
+            // Reuse the original period even if the tick crosses midnight.
+            const client=await redis();
+            await client.eval(RESERVE,{keys,arguments:[...args,String(count)]});
+          }});
+      }
+      throw err(code('LIMIT_')+(['DAILY','DAILY_UNITS','MONTHLY','CALLER','API','DISABLED','API_DISABLED','MODULE_DISABLED'].includes(result)?result:'UNKNOWN'));
+    }
     // Never refund a reservation: the provider may have processed a timed-out request.
     const record = async outcome => {
       try {await c.eval(OUTCOME,{keys,arguments:[api,source,caller,outcome,String(TTL)]});}

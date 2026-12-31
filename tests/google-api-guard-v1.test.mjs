@@ -31,7 +31,7 @@ function fakeRedis(){
        const h=hash(k);
        for(const p of ['', 'api:'+api+':','source:'+source+':','caller:'+caller+':']){
          if(reason==='OK'){increment(h,p+'authorized_requests',1);increment(h,p+'reserved_units',units);increment(h,p+metric,cost);}
-         else increment(h,p+'blocked',1);
+         else {increment(h,p+'blocked',Number(a[14]??1));if(a[14]!==undefined)increment(h,p+'suppressed',Number(a[14]));}
        }
      }
      return reason;
@@ -211,4 +211,78 @@ test('V5 admin lowers daily unit cap, zero blocks; changing policy preserves exi
  await assert.rejects(g.request('first',tx,directions),/LIMIT_DAILY_UNITS/);
  assert.equal((await g.report()).day['api:directions:reserved_units'],2);
  assert.equal(count,2);
+});
+
+test('Pixel cycle: repeated policy denial is aggregated, new tick reads fresh policy',async()=>{
+ const client=fakeRedis();let reads=0,sent=0,reserves=0;
+ const evalOriginal=client.eval.bind(client);
+ client.eval=async(...a)=>{if(a[0].includes('local totalDay'))reserves++;return evalOriginal(...a);};
+ const p=blankPolicy();
+ const g=createGoogleApiGuard({getRedis:async()=>client,now:()=>day,getPolicy:async()=>({revision:String(1),policy:(reads++,p)})});
+ const send=async()=>{sent++;return {ok:true};};
+ await withGoogleApiContext('pixel-worker',async()=>{
+   for(let i=0;i<128;i++)await assert.rejects(g.request('maps',send,directions),/LIMIT_DISABLED/);
+   assert.equal(reads,1);assert.equal(reserves,1);
+ });
+ assert.equal(reserves,2);assert.equal(sent,0);
+ const r=await g.report();
+ assert.equal(r.day.blocked,128);assert.equal(r.day.suppressed,127);
+ assert.equal(r.day['caller:pixel-worker:blocked'],128);
+ assert.equal(r.day['source:maps:suppressed'],127);
+ assert.equal(r.day['api:directions:suppressed'],127);
+ await withGoogleApiContext('pixel-worker',()=>assert.rejects(g.request('maps',send,directions),/LIMIT_DISABLED/));
+ assert.equal(reserves,3);
+ assert.equal((await g.report()).day.blocked,129);
+});
+test('Pixel denial is scoped by source/API/provider and does not memoize normal callers',async()=>{
+ const client=fakeRedis();let reads=0;
+ const p=blankPolicy();const g=createGoogleApiGuard({getRedis:async()=>client,getPolicy:async()=>({revision:'1',policy:(reads++,p)}),now:()=>day});
+ const geo=createGeoapifyApiGuard({getRedis:async()=>fakeRedis(),getPolicy:async()=>({revision:'1',policy:(reads++,p)}),now:()=>day});
+ const send=async()=>{throw Error('must never send');};
+ await withGoogleApiContext('pixel-worker',async()=>{
+   await assert.rejects(g.request('maps',send,directions),/LIMIT_DISABLED/);
+   await assert.rejects(g.request('maps',send,matrix),/LIMIT_DISABLED/);
+   await assert.rejects(g.request('other',send,directions),/LIMIT_DISABLED/);
+   await assert.rejects(g.request('maps',send,directions),/LIMIT_DISABLED/);
+   await withGoogleApiContext('mobile',()=>assert.rejects(g.request('maps',send,directions),/LIMIT_DISABLED/));
+   await assert.rejects(geo.request('maps',send,'https://api.geoapify.com/v1/routing?mode=drive&waypoints=a%7Cb'),/GEOAPIFY_GUARD_LIMIT_DISABLED/);
+ });
+ assert.equal(reads,5);const r=await g.report();
+ assert.equal(r.day.blocked,5);assert.equal(r.day.suppressed,1);
+});
+test('Pixel policy denial expires after tick; enabled requests retain original authorization',async()=>{
+ const client=fakeRedis();let p=blankPolicy(),revision='1',sent=0;
+ const g=createGoogleApiGuard({getRedis:async()=>client,getPolicy:async()=>({revision,policy:p}),now:()=>day});
+ const send=async()=>{sent++;return {ok:true};};
+ await withGoogleApiContext('pixel-worker',async()=>{
+   await assert.rejects(g.request('maps',send,directions),/LIMIT_DISABLED/);
+   p=dynamicPolicy();p.google.blockedGroups=[];revision='2';
+   await assert.rejects(g.request('maps',send,directions),/LIMIT_DISABLED/);
+ });
+ await withGoogleApiContext('pixel-worker',()=>g.request('maps',send,directions));
+ assert.equal(sent,1);
+});
+test('Pixel daily units denial is not sticky: smaller matrix remains eligible',async()=>{
+ const client=fakeRedis();const p=dynamicPolicy();p.google.blockedGroups=[];
+ p.google.apiEnabled.distance_matrix=true;p.google.rates.distance_matrix=10000;
+ p.google.dailyUnitCaps.distance_matrix=2;
+ let sent=0;
+ const g=createGoogleApiGuard({getRedis:async()=>client,getPolicy:async()=>({revision:'1',policy:p}),now:()=>day});
+ const send=async()=>{sent++;return {ok:true};};
+ await withGoogleApiContext('pixel-worker',async()=>{
+   await assert.rejects(g.request('maps',send,matrix),/LIMIT_DAILY_UNITS/);
+   await g.request('maps',send,'https://maps.googleapis.com/maps/api/distancematrix/json?origins=a&destinations=b');
+ });
+ assert.equal(sent,1);const r=await g.report();
+ assert.equal(r.day.blocked,1);assert.equal(r.day.suppressed??0,0);
+});
+test('Pixel cycle flushes blocked attempts even when worker throws',async()=>{
+ const client=fakeRedis();const p=blankPolicy();
+ const g=createGoogleApiGuard({getRedis:async()=>client,getPolicy:async()=>({revision:'1',policy:p}),now:()=>day});
+ const send=async()=>{throw Error('must never send');};
+ await assert.rejects(withGoogleApiContext('pixel-worker',async()=>{
+   for(let i=0;i<3;i++)await assert.rejects(g.request('maps',send,directions),/LIMIT_DISABLED/);
+   throw Error('worker fixture');
+ }),/worker fixture/);
+ const r=await g.report();assert.equal(r.day.blocked,3);assert.equal(r.day.suppressed,2);
 });

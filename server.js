@@ -11,6 +11,7 @@ import { startAccountRemovals } from './services/auth/account-removals.service.j
 import { startCampaignWorker } from './services/notifications/campaign-worker.service.js';
 import notificationPreferences from './routes/notification-preferences.routes.js';
 import { startNccOnboardingNotifications } from './services/notifications/ncc-onboarding.service.js';
+import { startAdminOperationalNotifications } from './services/notifications/admin-operational.service.js';
 // --- DEBUG FATALE: Intercetta crash all'avvio su Render ---
 process.on('uncaughtException', (err) => {
   console.error('--- CRASH FATALE (uncaughtException) ---');
@@ -207,6 +208,7 @@ const startServer = async () => {
     setupSocket(io);
     startAccountRemovals();
     startNccOnboardingNotifications();
+    startAdminOperationalNotifications();
     startCampaignWorker();
     if (process.env.POPBUS_PUNTI_PROVVISORI === '1' || process.env.POPBUS_TERRITORIO_DRAIN === '1') {
       startTerritorio(pool,new Stripe(process.env.STRIPE_SECRET_KEY,{apiVersion:'2022-11-15'}));

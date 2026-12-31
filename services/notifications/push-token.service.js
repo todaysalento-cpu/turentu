@@ -43,6 +43,30 @@ export async function registerPushToken(
       [token]
     );
 
+
+    // Verifica token precedentemente invalidato
+    const invalidated = await client.query(
+      `SELECT 1
+        FROM notification_invalid_tokens
+        WHERE token_hash =
+          encode(
+            sha256(convert_to($1, 'UTF8')),
+            'hex'
+          )
+        LIMIT 1`,
+      [token]
+    );
+
+    if (invalidated.rowCount) {
+      await client.query('ROLLBACK');
+
+      return {
+        success: false,
+        rotationRequired: true,
+        code: 'TOKEN_ROTATION_REQUIRED'
+      };
+    }
+
     // Verifica associazione ad altri account
     const conflict = await client.query(
       `SELECT 1
@@ -171,4 +195,50 @@ export async function invalidateFcmToken(
   `, [token]);
 
   return true;
+}
+
+// ==================================================
+// DISCONNESSIONE SICURA SINGOLO DISPOSITIVO
+// ==================================================
+
+export async function unregisterPushToken(
+  userId, token, db = pool
+) {
+  if (!isFcmCandidate(token)) {
+    return { success: false, invalid: true };
+  }
+
+  const client = await db.connect();
+
+  try {
+    await client.query('BEGIN');
+
+    await client.query(
+      'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+      [token]
+    );
+
+    await client.query(`
+      INSERT INTO notification_invalid_tokens (token_hash)
+      SELECT encode(
+        sha256(convert_to(t.push_token, 'UTF8')),
+        'hex'
+      )
+      FROM utente_push_tokens t
+      WHERE t.user_id = $1
+        AND t.push_token = $2
+      ON CONFLICT (token_hash) DO NOTHING
+    `, [userId, token]);
+
+    await client.query('COMMIT');
+
+    return { success: true };
+
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+
+  } finally {
+    client.release();
+  }
 }

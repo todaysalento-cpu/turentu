@@ -483,6 +483,15 @@ router.post('/me/push-token', authenticate, async (req, res) => {
       req.user.id, push_token, device_type
     );
 
+    if (result.rotationRequired) {
+      return res.status(409).json({
+        success: false,
+        rotationRequired: true,
+        code: 'TOKEN_ROTATION_REQUIRED',
+        message: 'Generare un nuovo token Firebase'
+      });
+    }
+
     if (result.conflict) {
       return res.status(409).json({
         message: 'Token associato a un altro account'

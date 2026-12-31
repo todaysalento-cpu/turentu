@@ -1,4 +1,4 @@
-import { registerPushToken } from '../services/notifications/push-token.service.js';
+import { registerPushToken, unregisterPushToken } from '../services/notifications/push-token.service.js';
 import express from 'express';
 import { authMiddleware } from '../middleware/auth.js';
 import { pool } from '../db/db.js';
@@ -63,7 +63,7 @@ router.get('/', authMiddleware, async (req, res) => {
   }
 });
 
-// 2. Registrazione Push Token (AGGIONATO: DELETE + INSERT per compatibilità totale)
+// 2. Registrazione centralizzata token Firebase
 
 router.post('/register-token', authMiddleware, async (req, res) => {
   const { pushToken, device_type, deviceType } = req.body;
@@ -79,6 +79,15 @@ router.post('/register-token', authMiddleware, async (req, res) => {
       req.user.id, pushToken, device_type || deviceType
     );
 
+    if (result.rotationRequired) {
+      return res.status(409).json({
+        success: false,
+        rotationRequired: true,
+        code: 'TOKEN_ROTATION_REQUIRED',
+        message: 'Generare un nuovo token Firebase'
+      });
+    }
+
     if (result.conflict) {
       return res.status(409).json({
         message: 'Token associato a un altro account'
@@ -92,6 +101,30 @@ router.post('/register-token', authMiddleware, async (req, res) => {
   }
 });
 
+
+// Disconnessione singolo dispositivo Firebase
+router.post('/unregister-token', authMiddleware, async (req, res) => {
+  try {
+    const result = await unregisterPushToken(
+      req.user.id,
+      req.body?.pushToken
+    );
+
+    if (result.invalid) {
+      return res.status(400).json({
+        message: 'Token FCM non valido'
+      });
+    }
+
+    res.json(result);
+
+  } catch (err) {
+    console.error('[PUSH UNREGISTER]', err.code || err.name);
+    res.status(500).json({
+      message: 'Errore server'
+    });
+  }
+});
 
 // 3. Segna come letto
 router.post('/mark-seen', authMiddleware, async (req, res) => {

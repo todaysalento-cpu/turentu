@@ -247,3 +247,90 @@ test('Ripristino budget persistente e deduplicato', async () => {
     await db.close();
   }
 });
+const { runApiMonitorExclusive } = await import(
+  'data:text/javascript;base64,' +
+  Buffer.from(source).toString('base64')
+);
+
+test('Lock: seconda istanza esclusa', async () => {
+  let locked = false;
+  let executions = 0;
+
+  const db = {
+    connect: async () => ({
+      query: async sql => {
+        if (sql.includes('pg_try_advisory_lock')) {
+          if (locked) {
+            return { rows: [{ acquired: false }] };
+          }
+          locked = true;
+          return { rows: [{ acquired: true }] };
+        }
+
+        if (sql.includes('pg_advisory_unlock')) {
+          locked = false;
+        }
+
+        return { rows: [] };
+      },
+      release() {}
+    })
+  };
+
+  let finish;
+  const gate = new Promise(resolve => {
+    finish = resolve;
+  });
+
+  const run = async () => {
+    executions++;
+    await gate;
+  };
+
+  const first = runApiMonitorExclusive(db, run);
+  await new Promise(resolve => setImmediate(resolve));
+
+  try {
+    assert.equal(
+      await runApiMonitorExclusive(db, run),
+      false
+    );
+  } finally {
+    finish();
+    await first;
+  }
+
+  assert.equal(executions, 1);
+  assert.equal(locked, false);
+});
+
+test('Lock: rilascio anche in caso di errore', async () => {
+  let unlocked = false;
+  let released = false;
+
+  const db = {
+    connect: async () => ({
+      query: async sql => {
+        if (sql.includes('pg_try_advisory_lock')) {
+          return { rows: [{ acquired: true }] };
+        }
+
+        unlocked = true;
+        return { rows: [] };
+      },
+      release() {
+        released = true;
+      }
+    })
+  };
+
+  await assert.rejects(
+    runApiMonitorExclusive(db, async () => {
+      throw new Error('TEST_FAILURE');
+    }),
+    /TEST_FAILURE/
+  );
+
+  assert.equal(unlocked, true);
+  assert.equal(released, true);
+});

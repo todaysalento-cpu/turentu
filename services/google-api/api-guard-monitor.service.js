@@ -253,7 +253,38 @@ export async function checkApiBudgets(
     }
   }
 }
+export async function runApiMonitorExclusive(db = pool, run = checkApiBudgets) {
+  const c = await db.connect();
+  let locked = false;
+  let discard = false;
 
+  try {
+    const { rows } = await c.query(
+      'SELECT pg_try_advisory_lock(731904, 145) AS acquired'
+    );
+
+    locked = rows[0].acquired;
+
+    if (!locked) return false;
+
+    await run(db);
+
+    return true;
+  } finally {
+    try {
+      if (locked) {
+        await c.query(
+          'SELECT pg_advisory_unlock(731904, 145)'
+        );
+      }
+    } catch (error) {
+      discard = true;
+      throw error;
+    } finally {
+      c.release(discard);
+    }
+  }
+}
 let timer;
 let running = false;
 
@@ -280,7 +311,9 @@ export function startApiGuardMonitor() {
     running = true;
 
     try {
-      await checkApiBudgets();
+      await runApiMonitorExclusive();
+    } catch (error) {
+      console.error('[API_MONITOR] TICK_FAILED', error.code || error.name);
     } finally {
       running = false;
     }

@@ -1,3 +1,4 @@
+import { startApiGuardMonitor } from './services/google-api/api-guard-monitor.service.js';
 
 import {
   cleanupExpiredWallet
@@ -209,6 +210,7 @@ const startServer = async () => {
     startAccountRemovals();
     startNccOnboardingNotifications();
     startAdminOperationalNotifications();
+    startApiGuardMonitor();
     startCampaignWorker();
     if (process.env.POPBUS_PUNTI_PROVVISORI === '1' || process.env.POPBUS_TERRITORIO_DRAIN === '1') {
       startTerritorio(pool,new Stripe(process.env.STRIPE_SECRET_KEY,{apiVersion:'2022-11-15'}));

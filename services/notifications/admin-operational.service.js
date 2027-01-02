@@ -4,10 +4,10 @@ import { sendNotification } from '../../socket.js';
 import { isGmailConfigured, sendTurentuEmail } from '../auth/gmail.service.js';
 import { sendPush } from './push.service.js';
 
-export const kinds = ['private','popbus','shared','customer','driver','vehicle','document'];
+export const kinds = ['private','popbus','shared','customer','driver','vehicle','document','api_guard'];
 const titles = {
   private:'Nuova richiesta Privata',popbus:'Nuova richiesta PopBus',shared:'Nuova richiesta Condivisa',
-  customer:'Nuovo cliente',driver:'Nuovo autista',vehicle:'Nuovo veicolo',document:'Documenti da verificare'
+  customer:'Nuovo cliente',driver:'Nuovo autista',vehicle:'Nuovo veicolo',document:'Documenti da verificare',api_guard:'Monitoraggio API'
 };
 
 export function operationalNotificationConfig(env=process.env) {

@@ -14,6 +14,7 @@ test('outbox: solo eventi nuovi, rollback, deduplica documenti, nessuna PII',asy
       CREATE TABLE documenti_autista(autista_id int,tipo text,url text,stato text,primary key(autista_id,tipo));
       INSERT INTO utente VALUES(10,'cliente','old@test.example','secret');`);
     await db.exec(migration);
+    await db.exec(fs.readFileSync(path.join(__dirname,'../migrations/145_api_guard_notifications.sql'),'utf8'));
     assert.equal((await db.query('SELECT count(*)::int AS n FROM admin_operational_events')).rows[0].n,0);
     await db.exec(`INSERT INTO utente VALUES(11,'cliente','private@test.example','secret'),(12,'autista','private@test.example','secret'),(13,'admin','admin@test.example','secret');
       INSERT INTO pending VALUES(1,'privata',2),(2,'condivisa',1),(3,'ignota',1);
@@ -66,6 +67,7 @@ test('worker: fan-out admin, preferenze, destinatari, retry e idempotenza',async
          (2,'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB'),
          (3,'CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC');`);
     await db.exec(migration);
+    await db.exec(fs.readFileSync(path.join(__dirname,'../migrations/145_api_guard_notifications.sql'),'utf8'));
     await db.exec("INSERT INTO admin_operational_preferences VALUES(2,'popbus',false,false); INSERT INTO richieste_pop_bus VALUES(42,2)");
     const adapter={query:async(...a)=>{const r=await db.query(...a);return {...r,rowCount:r.rows.length};},connect:async()=>({...adapter,release(){}})};
     const sockets=[], emails=[], pushes=[];
